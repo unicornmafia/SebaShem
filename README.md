@@ -148,6 +148,27 @@ Bare digits in MdC (`3`, `4\R90`) are numeral and stroke signs, not markers. Mar
 inside `[[...]]` citations (`|S 1`, `|B3, 4`) refer to other manuscripts and are
 dropped with the citation.
 
+### Single words: the lexicon
+
+The models are trained on sentences and do badly on a word or a sign on its own (`F39`
+came out as `HAb`, `mryt` as "who are dead"). So when a segment's signs are exactly a
+known spelling of a word, `/v1/transliterate` and `/v1/pipeline` give the dictionary
+reading instead (`U6-D21-X1` -> `mryt`). When a transliteration line is one word,
+`/v1/translate` gives its dictionary meanings, most common first and separated by `; `
+(`mryt` -> "wife; the beloved (of); bank, shore, quay"). Such segments have
+`transliteration_source` / `translation_source` set to `lexicon` instead of `model`.
+
+The lexicon is `models/lexicon/lexicon.json`, built from the TLA word list (spellings
+with attestation counts, AED English meanings) and Lexicon.txt:
+
+```bash
+trainer/.venv/bin/sebashem-train lexicon   # defaults: ../SebaSebaDictionary/dictionaries/{tla_wordlist.jsonl,Lexicon.txt}
+```
+
+Lookups use sign sequences (layout ignored) and word keys that ignore `.`, `=`,
+brackets and j/i, z/s (`mr.yt`, `mr(y)t` and `mryt` are the same word). Without the
+file, everything goes to the models as before (`LEXICON` names another directory).
+
 ### Transliteration input
 
 Transliteration input for `/v1/translate` may be MdC ASCII (`Dd.n=f`) or Egyptological
@@ -171,6 +192,7 @@ Configuration (environment variables):
 | `COMPUTE_TYPE` | `default` | CTranslate2 compute type |
 | `INTER_THREADS` / `INTRA_THREADS` | `1` / `0` | CTranslate2 parallelism |
 | `SENTENCE_MODEL` | `sentences` | sentence splitter dir for `/v1/pipeline/gly` (without it, groups are manuscript lines) |
+| `LEXICON` | `lexicon` | directory (in `MODEL_DIR`) holding `lexicon.json` |
 | `MAX_INPUT_CHARS` / `MAX_SEGMENTS` | `20000` / `200` | request limits |
 | `MAX_GLY_CHARS` | `1000000` | input limit for `/v1/pipeline/gly` |
 

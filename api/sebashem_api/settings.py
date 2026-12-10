@@ -11,6 +11,7 @@ class Settings:
     mdc_model: str
     translit_model: str
     sentence_model: str
+    lexicon: str
     device: str
     compute_type: str
     inter_threads: int
@@ -28,6 +29,7 @@ class Settings:
             mdc_model=env("MDC_MODEL", "mdc2translit"),
             translit_model=env("TRANSLIT_MODEL", "translit2eng"),
             sentence_model=env("SENTENCE_MODEL", "sentences"),
+            lexicon=env("LEXICON", "lexicon"),
             device=env("DEVICE", "cpu"),
             compute_type=env("COMPUTE_TYPE", "default"),
             inter_threads=int(env("INTER_THREADS", "1")),

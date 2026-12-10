@@ -147,6 +147,19 @@ def cmd_word2vec(args) -> None:
     _print({k: str(v) for k, v in written.items()})
 
 
+def cmd_lexicon(args) -> None:
+    from sebashem_text.lexicon import Lexicon
+
+    tla = Path(args.tla).expanduser() if args.tla else None
+    lexicon_txt = Path(args.lexicon).expanduser() if args.lexicon else None
+    if not tla and not lexicon_txt:
+        raise SystemExit("give --tla and/or --lexicon")
+    lexicon = Lexicon.build(tla, lexicon_txt)
+    out = Path(args.out) / "lexicon.json"
+    lexicon.save(out)
+    print(f"{out}: {len(lexicon.spellings)} spellings, {len(lexicon.glosses)} words with meanings")
+
+
 def cmd_sentences(args) -> None:
     from sebashem_trainer.segmenter import train_segmenter
 
@@ -212,6 +225,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--eval-exclude", help="also score a model trained without texts whose name contains this")
     p.add_argument("--tla", help="TLA sentences (train.jsonl) for the sign-level refiner")
     p.set_defaults(func=cmd_sentences)
+
+    p = sub.add_parser("lexicon", help="build the word lexicon the API uses for single words")
+    p.add_argument("--tla", default="../SebaSebaDictionary/dictionaries/tla_wordlist.jsonl",
+                   help="TLA word list (spellings with counts, English meanings)")
+    p.add_argument("--lexicon", default="../SebaSebaDictionary/dictionaries/Lexicon.txt",
+                   help="Lexicon.txt (signs;transliteration;meaning;frequency)")
+    p.add_argument("--out", default="models/lexicon")
+    p.set_defaults(func=cmd_lexicon)
 
     args = parser.parse_args(argv)
     args.func(args)

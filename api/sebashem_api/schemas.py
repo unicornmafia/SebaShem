@@ -33,12 +33,16 @@ class GlyphSegment(BaseModel):
 class TransliterationSegment(GlyphSegment):
     transliteration: str
     transliteration_score: float | None
+    transliteration_source: str = Field("model", description="'lexicon' when the segment is a known spelling "
+                                                              "of a word, read from the dictionaries")
 
 
 class TranslationSegment(BaseModel):
     transliteration: str = Field(..., description="Input after normalization to the training corpus format")
     translation: str
     translation_score: float | None
+    translation_source: str = Field("model", description="'lexicon' when the input is one word: its "
+                                                         "dictionary meanings, separated by '; '")
     line_markers: list[str] = Field(default_factory=list, description="Line markers in the input, e.g. (12)")
     marked: MarkedLines | None = None
 
@@ -46,6 +50,7 @@ class TranslationSegment(BaseModel):
 class PipelineSegment(TransliterationSegment):
     translation: str
     translation_score: float | None
+    translation_source: str = "model"
 
 
 class TransliterationResponse(BaseModel):

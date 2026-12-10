@@ -125,3 +125,31 @@ def test_splitter_refine_moves_start_to_best_nearby_gap():
     s = SentenceSplitter(np.zeros(1, dtype=np.float32), 0.0, refiner=refiner, refine_radius=2, refine_penalty=0.5)
     assert s.refine(signs, [0, 2], allowed={1, 2, 3, 4}) == [0, 3]
     assert s.refine(signs, [0, 2], allowed={1, 2, 4}) == [0, 2]  # 3 isn't a unit boundary
+
+
+def test_lexicon_build(tmp_path):
+    import json
+    from sebashem_text.lexicon import Lexicon, word_key
+    tla = tmp_path / "tla.jsonl"
+    tla.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in [
+        {"lemma": "mr.yt", "upos": "NOUN", "count": 20, "meaning": "the beloved (of)",
+         "transliterations": ["mr(y).t"], "spellings": [{"gardiner": "U6 D21 X1", "count": 16}]},
+        {"lemma": "mri̯", "upos": "VERB", "count": 131, "meaning": "to love; to wish",
+         "spellings": [{"gardiner": "U6 D21 X1", "count": 8}]},
+        {"lemma": "Mr.t", "upos": "PROPN", "count": 3, "meaning": "Meret",
+         "spellings": [{"gardiner": "U6 D21 X1", "count": 100}]},
+    ]), encoding="utf-8")
+    lex = tmp_path / "Lexicon.txt"
+    lex.write_text("U6,D21,X1,;mryt;wife;0;\nU6,D21,D21,X1,I3,;mryt;crocodiles;0;\n", encoding="utf-8")
+    lx = Lexicon.build(tla, lex)
+    # mr.yt and mryt are one word, shown as Lexicon.txt writes it; names are left out.
+    assert lx.transliterate("U6-D21:X1") == "mryt"
+    assert lx.spellings["U6 D21 X1"] == ["mryt", "mri"]
+    # A meaning whose spelling is common in TLA comes before a rare one.
+    assert lx.gloss("mr.yt").split("; ")[:2] == ["wife", "the beloved (of)"]
+    assert lx.gloss("mri") == "to love, to wish"
+    assert word_key("mr(y)t") == word_key("mr.yt") == word_key("mr=yt") == "mryt"
+    assert word_key("jmꜣḫ") == word_key("imAx") == "imAx"
+    assert word_key("ḏd mdw") == ""
+    lx.save(tmp_path / "lexicon.json")
+    assert Lexicon.load(tmp_path / "lexicon.json").spellings == lx.spellings

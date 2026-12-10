@@ -48,6 +48,18 @@ def models(monkeypatch):
 @pytest.fixture
 def client(models, monkeypatch):
     monkeypatch.setattr(main, "_load_splitter", lambda settings: None)
+    monkeypatch.setattr(main, "_load_lexicon", lambda settings: None)
+    with TestClient(main.app) as c:
+        yield c
+
+
+@pytest.fixture
+def lexicon_client(models, monkeypatch):
+    from sebashem_text.lexicon import Lexicon
+    lexicon = Lexicon(spellings={"F39": ["imAx"], "U6 D21 X1": ["mryt", "mri"]},
+                      glosses={"mryt": ["wife", "the beloved (of)", "beloved", "bank, shore"]})
+    monkeypatch.setattr(main, "_load_splitter", lambda settings: None)
+    monkeypatch.setattr(main, "_load_lexicon", lambda settings: lexicon)
     with TestClient(main.app) as c:
         yield c
 
@@ -156,3 +168,34 @@ def test_best_cut_handles_reordering():
     assert best_cut([2, 1, 0], 1, [0, 1, 2, 3]) == 0
     assert best_cut([0, 0, 1, 1, 2], 1, [0, 1, 2, 3, 4, 5]) == 2
     assert place_markers([0, 1, 2, 3], [1, 1, 3], [0, 1, 2, 3, 4]) == [1, 1, 3]
+
+
+def test_known_word_is_read_from_the_lexicon(lexicon_client):
+    r = lexicon_client.post("/v1/transliterate", json={"text": "F39-!\nU6-D21:X1\nD21-N16"})
+    first, second, third = r.json()["segments"]
+    assert (first["transliteration"], first["transliteration_source"]) == ("imAx", "lexicon")
+    # Layout doesn't matter, only the signs.
+    assert second["transliteration"] == "mryt"
+    assert third["transliteration_source"] == "model"
+
+
+def test_lexicon_reading_keeps_markers(lexicon_client):
+    (seg,) = lexicon_client.post("/v1/transliterate", json={"text": "|R3-F39-|R4"}).json()["segments"]
+    assert seg["marked"]["transliteration"] == "|R3 imAx |R4"
+
+
+def test_one_word_is_glossed_from_the_lexicon(lexicon_client):
+    for text in ("mryt", "mr.yt", "mr(y)t", "|B2 mryt"):
+        (seg,) = lexicon_client.post("/v1/translate", json={"text": text}).json()["segments"]
+        assert seg["translation"] == "wife; the beloved (of); bank, shore", text
+        assert seg["translation_source"] == "lexicon"
+    (seg,) = lexicon_client.post("/v1/translate", json={"text": "|B2 mryt"}).json()["segments"]
+    assert seg["marked"]["translation"] == "|B2 wife; the beloved (of); bank, shore"
+    # More than one word is the model's.
+    (seg,) = lexicon_client.post("/v1/translate", json={"text": "mryt =f"}).json()["segments"]
+    assert seg["translation_source"] == "model"
+
+
+def test_pipeline_glosses_a_known_word(lexicon_client):
+    (seg,) = lexicon_client.post("/v1/pipeline", json={"text": "U6-D21-X1"}).json()["segments"]
+    assert seg["transliteration"] == "mryt" and seg["translation"].startswith("wife")
