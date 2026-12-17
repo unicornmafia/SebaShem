@@ -9,10 +9,14 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
-from sebashem_api.engine import Seq2SeqModel, load_model, translate_marked
+from sebashem_api.engine import Hypothesis, Seq2SeqModel, load_model, mark_output, translate_marked
 from sebashem_api.trilinear import render_trilinear, trilinear
 from sebashem_api.schemas import (
     GlyRequest,
+    JointCandidate,
+    JointRequest,
+    JointResponse,
+    JointSegment,
     MarkedLines,
     PipelineResponse,
     PipelineSegment,
@@ -71,13 +75,13 @@ def _word_marked(word: str, marked: MarkedText) -> MarkedText:
     return MarkedText(pieces, marked.labels, " ")
 
 
-def _gloss(request: Request, normalized: str) -> str | None:
+def _gloss(request: Request, transliteration: str) -> str | None:
     """A one-word transliteration's dictionary meanings (the model, trained on sentences, does badly on words)."""
     lexicon: Lexicon | None = request.app.state.lexicon
     if not lexicon:
         return None
     # Normalized text splits endings off as words ("mr .yt"); they belong to the word.
-    return lexicon.gloss(re.sub(r"\s+(?=\.)", "", normalized))
+    return lexicon.gloss(re.sub(r"\s+(?=\.)", "", normalize_transliteration(transliteration)))
 
 
 app = FastAPI(
@@ -109,37 +113,39 @@ def _check_size(request: Request, text: str, segments: list) -> None:
         raise HTTPException(413, f"input has {len(segments)} segments; the limit is {settings.max_segments}")
 
 
-def _normalized(marked: MarkedText) -> MarkedText:
-    return MarkedText([normalize_transliteration(p) for p in marked.pieces], marked.labels, " ")
+def _normalized(marked: MarkedText, model: Seq2SeqModel) -> MarkedText:
+    """A transliteration in the layout the translation ``model`` was trained on."""
+    return MarkedText([model.text.normalize(p) for p in marked.pieces], marked.labels, " ")
 
 
 def _transliterate(request: Request, body: TextRequest) -> list[tuple[TransliterationSegment, MarkedText]]:
     segments = split_mdc_segments_marked(body.text)
     _check_size(request, body.text, segments)
     results = translate_marked(_model(request, "mdc_model"), segments, beam_size=body.beam_size)
+    return [_translit_segment(request, seg, hyp, translit) for seg, (hyp, translit) in zip(segments, results)]
+
+
+def _translit_segment(request: Request, seg: MarkedText, hyp: Hypothesis,
+                      translit: MarkedText) -> tuple[TransliterationSegment, MarkedText]:
     lexicon: Lexicon | None = request.app.state.lexicon
-    out = []
-    for seg, (hyp, translit) in zip(segments, results):
-        glyphs, unknown = mdc_to_unicode(seg.text)
-        text, score, source = hyp.text, hyp.score, "model"
-        # A known spelling of a word: the model, trained on sentences, often misreads those.
-        if lexicon and (reading := lexicon.transliterate(seg.text)):
-            text, score, source = reading, None, "lexicon"
-            translit = _word_marked(reading, seg)
-        marked = MarkedLines(mdc=seg.render(), transliteration=translit.render()) if seg.labels else None
-        out.append((TransliterationSegment(mdc=seg.text, glyphs=glyphs, unknown_signs=unknown,
-                                           line_markers=seg.labels, marked=marked,
-                                           transliteration=text, transliteration_score=score,
-                                           transliteration_source=source),
-                    translit))
-    return out
+    glyphs, unknown = mdc_to_unicode(seg.text)
+    text, score, source = hyp.text, hyp.score, "model"
+    # A known spelling of a word: the model, trained on sentences, often misreads those.
+    if lexicon and (reading := lexicon.transliterate(seg.text)):
+        text, score, source = reading, None, "lexicon"
+        translit = _word_marked(reading, seg)
+    marked = MarkedLines(mdc=seg.render(), transliteration=translit.render()) if seg.labels else None
+    return TransliterationSegment(mdc=seg.text, glyphs=glyphs, unknown_signs=unknown,
+                                  line_markers=seg.labels, marked=marked,
+                                  transliteration=text, transliteration_score=score,
+                                  transliteration_source=source), translit
 
 
-def _translit_lines(text: str) -> list[MarkedText]:
+def _translit_lines(text: str, normalize) -> list[MarkedText]:
     """One segment per non-empty line; a line holding only markers opens the next line."""
     lines, pending = [], []
     for raw in text.splitlines():
-        marked = split_text_markers(raw, normalize_transliteration)
+        marked = split_text_markers(raw, normalize)
         if not marked.text:
             pending += marked.labels
             continue
@@ -156,19 +162,73 @@ def _translit_lines(text: str) -> list[MarkedText]:
 def _pipeline(request: Request, body: TextRequest) -> list[PipelineSegment]:
     translit_model = _model(request, "translit_model")
     glyph_segments = _transliterate(request, body)
-    results = translate_marked(translit_model, [_normalized(t) for _, t in glyph_segments], beam_size=body.beam_size)
-    segments = []
-    for (seg, translit), (hyp, english) in zip(glyph_segments, results):
-        data = seg.model_dump()
-        text, score, source = hyp.text, hyp.score, "model"
-        if gloss := _gloss(request, _normalized(translit).text):
-            text, score, source = gloss, None, "lexicon"
-            english = _word_marked(gloss, translit)
-        if seg.marked:
-            data["marked"]["translation"] = english.render()
-        segments.append(PipelineSegment(**data, translation=text, translation_score=score,
-                                        translation_source=source))
-    return segments
+    results = translate_marked(translit_model, [_normalized(t, translit_model) for _, t in glyph_segments], beam_size=body.beam_size)
+    return [_pipeline_segment(request, seg, translit, hyp, english)
+            for (seg, translit), (hyp, english) in zip(glyph_segments, results)]
+
+
+def _pipeline_segment(request: Request, seg: TransliterationSegment, translit: MarkedText, hyp: Hypothesis,
+                      english: MarkedText) -> PipelineSegment:
+    data = seg.model_dump()
+    text, score, source = hyp.text, hyp.score, "model"
+    if gloss := _gloss(request, translit.text):
+        text, score, source = gloss, None, "lexicon"
+        english = _word_marked(gloss, translit)
+    if seg.marked:
+        data["marked"]["translation"] = english.render()
+    return PipelineSegment(**data, translation=text, translation_score=score, translation_source=source)
+
+
+def _joint(request: Request, body: JointRequest) -> list[JointSegment]:
+    """Choose each segment's transliteration and translation together.
+
+    Each of the N best transliterations is translated, and the pair with the best
+    weighted mean of the two scores wins. The scores are per-token means, not total
+    log-probabilities: the product P(translit | mdc) * P(english | translit) shrinks
+    with every token, so its argmax is often a truncated reading. For a given
+    transliteration the best pair always has its best translation, so one each is enough.
+    """
+    mdc_model, translit_model = _model(request, "mdc_model"), _model(request, "translit_model")
+    segments = split_mdc_segments_marked(body.text)
+    _check_size(request, body.text, segments)
+    n_best = mdc_model.n_best([seg.text for seg in segments], body.candidates, beam_size=body.beam_size,
+                              with_alignment=any(seg.labels for seg in segments))
+
+    readings = []  # (segment index, segment, marked transliteration)
+    for i, (seg, hyps) in enumerate(zip(segments, n_best)):
+        seen = set()
+        for hyp in hyps:
+            translit_seg, translit = _translit_segment(request, seg, hyp, mark_output(mdc_model, seg, hyp))
+            # Readings that differ only in notation are the same input to the translator.
+            # (A lexicon reading replaces every hypothesis, so it is kept once.)
+            key = _normalized(translit, translit_model).text
+            if key not in seen:
+                seen.add(key)
+                readings.append((i, translit_seg, translit))
+
+    translations = translate_marked(translit_model, [_normalized(t, translit_model) for _, _, t in readings],
+                                    beam_size=body.beam_size)
+    pairs: list[list] = [[] for _ in segments]
+    w = body.translit_weight
+    for (i, seg, translit), (hyp, english) in zip(readings, translations):
+        score = None
+        if seg.transliteration_score is not None and hyp.score is not None:
+            score = round(w * seg.transliteration_score + (1 - w) * hyp.score, 4)
+        pairs[i].append((score, seg, translit, hyp, english))
+
+    out = []
+    for group in pairs:
+        group.sort(key=lambda p: float("-inf") if p[0] is None else p[0], reverse=True)
+        score, *best = group[0]
+        chosen = _pipeline_segment(request, *best)
+        if chosen.translation_source == "lexicon":
+            score = None
+        candidates = [JointCandidate(transliteration=seg.transliteration,
+                                     transliteration_score=seg.transliteration_score,
+                                     translation=hyp.text, translation_score=hyp.score, joint_score=s)
+                      for s, seg, _, hyp, _ in group if s is not None]
+        out.append(JointSegment(**chosen.model_dump(), joint_score=score, candidates=candidates))
+    return out
 
 
 @app.get("/health")
@@ -194,9 +254,10 @@ def transliterate(body: TextRequest, request: Request) -> TransliterationRespons
 @app.post("/v1/translate", response_model=TranslationResponse)
 def translate(body: TextRequest, request: Request) -> TranslationResponse:
     """Transliteration (MdC ASCII or Egyptological Unicode, one sentence per line) -> English."""
-    lines = _translit_lines(body.text)
+    model = _model(request, "translit_model")
+    lines = _translit_lines(body.text, model.text.normalize)
     _check_size(request, body.text, lines)
-    results = translate_marked(_model(request, "translit_model"), lines, beam_size=body.beam_size)
+    results = translate_marked(model, lines, beam_size=body.beam_size)
     segments = []
     for line, (hyp, english) in zip(lines, results):
         text, score, source = hyp.text, hyp.score, "model"
@@ -214,6 +275,18 @@ def pipeline(body: TextRequest, request: Request) -> PipelineResponse:
     """MdC hieroglyphs -> Unicode glyphs, transliteration and English translation, per segment."""
     segments = _pipeline(request, body)
     return PipelineResponse(
+        segments=segments,
+        glyphs=" ".join(s.glyphs for s in segments),
+        transliteration=" ".join(s.transliteration for s in segments),
+        translation=" ".join(s.translation for s in segments),
+    )
+
+
+@app.post("/v1/pipeline/joint", response_model=JointResponse)
+def pipeline_joint(body: JointRequest, request: Request) -> JointResponse:
+    """Like /v1/pipeline, but translates several candidate transliterations and keeps the best-scoring pair."""
+    segments = _joint(request, body)
+    return JointResponse(
         segments=segments,
         glyphs=" ".join(s.glyphs for s in segments),
         transliteration=" ".join(s.transliteration for s in segments),

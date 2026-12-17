@@ -64,6 +64,7 @@ input is processed one segment per line.
 | Endpoint | Input | Output per segment |
 |---|---|---|
 | `POST /v1/pipeline` | MdC | `mdc`, `glyphs`, `unknown_signs`, `transliteration`, `translation` (+ scores) |
+| `POST /v1/pipeline/joint` | MdC | Like `/v1/pipeline`, with the transliteration and translation chosen together (see below), plus `joint_score` and the `candidates` compared |
 | `POST /v1/pipeline/gly` | JSesh `.gly` or MdC | A trilinear JSesh `.gly` file, one sentence per group (see below) |
 | `POST /v1/transliterate` | MdC | `mdc`, `glyphs`, `unknown_signs`, `transliteration` |
 | `POST /v1/translate` | transliteration | normalized `transliteration`, `translation` |
@@ -72,6 +73,29 @@ input is processed one segment per line.
 
 `/v1/pipeline` is the endpoint that produces all three. Each response also has the
 segments joined into top-level `glyphs`, `transliteration` and `translation` strings.
+
+### Joint transliteration and translation (`/v1/pipeline/joint`)
+
+`/v1/pipeline` translates only the best transliteration. This endpoint translates the
+`candidates` best ones (default 10, max 16) and keeps the pair with the highest
+`translit_weight * transliteration_score + (1 - translit_weight) * translation_score`
+(default weight 0.8). It is slower, as each candidate is translated.
+
+Both scores are mean log-probabilities per token. The literal joint probability
+`P(translit | mdc) * P(english | translit)` uses totals, which favor short outputs: on
+the Sinuhe holdout it cut the English from 357 words to 248 (the references have 439).
+BLEU / chrF through the endpoints:
+
+| | Sinuhe translit (39) | Sinuhe English (45) | TLA translit (499) | TLA English (499) ¹ |
+|---|---|---|---|---|
+| `/v1/pipeline` | 35.4 / 52.0 | 10.6 / 26.9 | 52.4 / 63.0 | 1.2 / 14.4 |
+| joint, weight 0.8 | 41.5 / 56.6 | 14.6 / 30.2 | 51.9 / 62.4 | 1.4 / 14.6 |
+| joint, weight 0.5 | 43.0 / 55.1 | 15.1 / 30.2 | 48.9 / 60.7 | 1.6 / 14.6 |
+
+The weight was chosen on these same sets, and the Sinuhe sets are small. The translator
+may have seen published Sinuhe translations in training, so expect less gain on other texts.
+
+¹ references are machine-translated from TLA's German, so only a rough guide.
 
 ### Trilinear `.gly` output
 
@@ -289,6 +313,7 @@ translator's `input_respell`.
 | `alternating` | any | `path`, `fields: [mdc, translit]`: one line per field, repeating |
 | `tla` | mdc, translit (translation if `translation: true`) | `path`: TLA sentences JSONL (`SebaSebaDictionary/dictionaries/train.jsonl`). Unicode hieroglyphs and transliteration are converted to MdC / MdC ASCII. |
 | `tla_wordlist` | mdc, translit | `path`: `tla_wordlist.jsonl`, one pair per attested spelling of each lemma. `min_count` (default 1) |
+| `prepared` | any | `path`: a `.jsonl` written by `sebashem-train corpora` (see below) |
 | `dictionary` | mdc, translit | `path`: SebaSebaDictionary `entries.json` (Gardiner spelling + transliteration per headword) |
 
 Any source can also set:
@@ -303,12 +328,83 @@ Duplicates and `holdout` lines are matched on the tokenized source, so with the
 the same.
 
 The `nederhof` and `grammar` sources use the notebook's own preprocessing regexes.
-The `tla*` sources lowercase TLA's name capitals and drop its `.PL`/`.DU` markers and
-`ʾ`/`i̯` modifiers before converting to MdC ASCII. Every
+The `tla*` sources lowercase TLA's name capitals, write out its `.PL` / `.DU` markers as
+endings (`nṯr.PL` -> `nTrw`, `ḥm.t.PL` -> `Hmwt`, `rmn.DU` -> `rmnwy`, `ꞽr.t.DU` ->
+`irty`) and drop the `ʾ`/`i̯` modifiers before converting to MdC ASCII. Every
 other source is normalized with `sebashem_text` unless it sets `normalize: false`. That
 is the same normalization the API applies to its input. Each task uses the two fields
 it needs (`translit2eng`: translit -> translation, `mdc2translit`: mdc -> translit) and
 skips records that lack either one.
+
+### Prepared corpora
+
+`sebashem-train corpora` puts three sources in one format, in `trainer/work/corpora/*.jsonl`:
+
+| File | From | Licence |
+|---|---|---|
+| `tla.jsonl` | TLA "Earlier Egyptian" sentences | CC BY-SA 4.0 |
+| `aes.jsonl` | [AES](https://github.com/simondschweitzer/aes), the 2018 TLA database (the same data as Hugging Face's `bbaw_egyptian`, with text ids and periods). Left out: Late Egyptian texts, anything after the New Kingdom, damaged sentences, and sentences TLA already has | CC BY-SA 4.0 |
+| `st_andrews.jsonl` | Nederhof's [St Andrews corpus](https://mjn.host.cs.st-andrews.ac.uk/egyptian/texts/) | none stated: ask before redistributing |
+
+```bash
+trainer/.venv/bin/pip install -e 'trainer[corpora]'      # hieropy, to read Nederhof's RES
+trainer/.venv/bin/sebashem-train corpora                 # writes the files, German untranslated
+python3.11 -m venv trainer/.venv-mlx && trainer/.venv-mlx/bin/pip install mlx-lm
+trainer/.venv-mlx/bin/python trainer/tools/translate_german.py trainer/work/corpora   # hours; can be restarted
+trainer/.venv/bin/sebashem-train corpora                 # again, to merge the English in
+```
+
+- A New Kingdom text counts as Late Egyptian when at least 4% of its words are ones like
+  `pꜣ`, `mtw`, `bn` (`corpus/aes.py`).
+- St Andrews gives signs by manuscript line and English by phrase. `corpus/align.py`
+  finds each phrase's signs with a sign-to-sound model learned from TLA and AES. On
+  held-out TLA and AES sentences it puts 96% of boundaries exactly right. Phrases that
+  match badly or are restored get no signs.
+
+- **Spelling** (`corpus/spelling.py`): all sources follow the Sinuhe JSesh editions.
+  Nouns, adjectives, infinitives and participles are written joined (`nTrw`, `Hmt`), finite
+  verbs keep their dots (`sDm.n=f`), and weak radicals are left out (`ir.n=f`). TLA's `rʾ`,
+  `n.ꞽ`, `nswt`, `raw` become `rA`, `n`, `nsw`, `ra`; `i` not `j`, `s` not `z`; plural is `w`.
+- **Splits**: `test` is Sinuhe, `valid` is the Shipwrecked Sailor plus a sample of AES
+  and TLA, and `left_out` holds other copies and quotations of those texts (found by shared
+  runs of consonants), so the scores are for text that the models never saw.
+- `fragments.jsonl` has random pieces of 1-8 words from the aligned sentences, because JSesh
+  lines are rarely whole sentences.
+- `glossary.json` gives word forms a short English meaning, from the TLA word list, AES's
+  lemmas and SebaSebaDictionary. `translate_german.py --glosses` translates the meanings
+  that only exist in German; then run `corpora` again.
+
+### Fine-tuned translator
+
+Fine-tuning a pretrained translation model needs far fewer examples than training from
+scratch. `tools/finetune_translation.py` does so on an NVIDIA card (6 GB is enough), in an
+environment of its own (see the file). With `--field glossed` the input carries the
+dictionary meanings, `nmi.n=i (traverse; travel) mAati (The Two Truths)`, so the model
+needn't have learnt every word. `tools/export_translation.py` makes the result loadable by
+the API; its manifest names the glossary, and the API adds the meanings itself.
+
+```bash
+cd trainer
+.venv-mt/bin/python tools/finetune_translation.py work/corpora work/mt --model Helsinki-NLP/opus-mt-mul-en --field glossed
+.venv-mt/bin/python tools/export_translation.py work/mt ../models/translit2eng-glossed --glossary work/corpora/glossary.json
+```
+
+`tools/whole_sinuhe.py` reads all of Sinuhe with a pair of models and keeps the line numbers.
+
+### The models in `models/`
+
+The API loads `models/mdc2translit` and `models/translit2eng` (December 2026). They are
+trained on `configs/mdc2translit-corpora.yaml` and on `finetune_translation.py
+--field glossed`, and neither has seen Sinuhe, which is their test text. The November
+models they replace are kept as `models/mdc2translit-nov2026` and
+`models/translit2eng-nov2026`. Those models were trained on Sinuhe, so their Sinuhe scores
+are inflated, and the old translator scores below 2 BLEU on TLA and AES sentences. To
+switch back, set `MDC_MODEL` / `TRANSLIT_MODEL` to them.
+
+| BLEU / chrF on Sinuhe | November models | December models |
+|---|---|---|
+| Transliteration from the signs | 37.9 / 55.0 | 56.8 / 69.7 |
+| English from the signs | 13.9 / 28.0 | 13.8 / 36.0 |
 
 ### Semi-supervised (word2vec) variant
 

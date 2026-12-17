@@ -160,6 +160,13 @@ def cmd_lexicon(args) -> None:
     print(f"{out}: {len(lexicon.spellings)} spellings, {len(lexicon.glosses)} words with meanings")
 
 
+def cmd_corpora(args) -> None:
+    from sebashem_trainer.corpora import build
+
+    _print(build(Path(args.tla).expanduser(), Path(args.aes), Path(args.st_andrews),
+                 Path(args.sinuhe).expanduser(), Path(args.out), Path(args.wordlist), Path(args.dictionary)))
+
+
 def cmd_sentences(args) -> None:
     from sebashem_trainer.segmenter import train_segmenter
 
@@ -225,6 +232,18 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--eval-exclude", help="also score a model trained without texts whose name contains this")
     p.add_argument("--tla", help="TLA sentences (train.jsonl) for the sign-level refiner")
     p.set_defaults(func=cmd_sentences)
+
+    p = sub.add_parser("corpora", help="put TLA, AES and St Andrews texts in one format for training")
+    p.add_argument("--tla", default="../SebaSebaDictionary/dictionaries/train_en.jsonl")
+    p.add_argument("--aes", default="trainer/work/downloads/aes", help="directory of AES *.json files")
+    p.add_argument("--st-andrews", default="trainer/work/downloads/nederhof-st-andrews")
+    p.add_argument("--sinuhe", default="~/Downloads/Sinuhe_tm_sebasesh3_sebasesh.gly",
+                   help="JSesh edition of Sinuhe, the test text")
+    p.add_argument("--wordlist", default="../SebaSebaDictionary/dictionaries/tla_wordlist.jsonl",
+                   help="lemmas with English meanings, for the translator's glossary")
+    p.add_argument("--dictionary", default="../SebaSebaDictionary/entries.json")
+    p.add_argument("--out", default="trainer/work/corpora")
+    p.set_defaults(func=cmd_corpora)
 
     p = sub.add_parser("lexicon", help="build the word lexicon the API uses for single words")
     p.add_argument("--tla", default="../SebaSebaDictionary/dictionaries/tla_wordlist.jsonl",

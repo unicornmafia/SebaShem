@@ -120,3 +120,12 @@ def infer_respelling(lines, threshold: float = 0.01) -> dict[str, str]:
         elif na and nb < threshold * na and b not in mapping.values():
             mapping[b] = a
     return mapping
+
+
+# A pronoun written with a dot (``Hm.f``). ``.n`` and ``.w`` may as well be verb endings.
+_DOTTED_PRONOUN = re.compile(r"\.(?=(?:f|s|k|T|i|sn|Tn|tn|sy|kwi?)(?![A-Za-z]))")
+
+
+def attach_endings(text: str) -> str:
+    """Any layout (``Hm .f``, ``Hm.f``, ``Hm=f``) -> the scholarly one, ``Hm=f``."""
+    return _DOTTED_PRONOUN.sub("=", scholarly_transliteration(text))

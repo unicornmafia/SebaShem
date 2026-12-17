@@ -21,6 +21,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Nederhof's RES parser, for the St Andrews hieroglyphs
+corpora = ["hieropy>=0.1.11"]
 word2vec = ["gensim>=4.3", "beautifulsoup4>=4.12"]
 test = ["pytest>=8"]
 

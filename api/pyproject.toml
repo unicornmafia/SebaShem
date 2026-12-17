@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
     "ctranslate2>=4.4,<5",
+    "sentencepiece>=0.2",
     "pydantic>=2.6",
 ]
 

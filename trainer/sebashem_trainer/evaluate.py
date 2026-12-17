@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sebashem_text import get_tokenizer, respell
+from sebashem_text.model_input import ModelText
 from sebashem_trainer.export import MANIFEST
 
 
@@ -14,21 +14,20 @@ def translate_lines(model_dir: Path, src_lines: list[str], beam_size: int | None
     import ctranslate2
 
     manifest = json.loads((model_dir / MANIFEST).read_text())
-    src_tok = get_tokenizer(manifest["tokenizers"]["src"])
-    tgt_tok = get_tokenizer(manifest["tokenizers"]["tgt"])
+    text = ModelText(model_dir, manifest)
     decode = manifest.get("decode", {})
-    mapping = manifest.get("input_respell") or {}
     translator = ctranslate2.Translator(str(model_dir), device="cpu")
 
     out = []
     for i in range(0, len(src_lines), batch_size):
-        batch = [src_tok.encode(respell(line, mapping)) or ["<unk>"] for line in src_lines[i:i + batch_size]]
+        batch = [text.encode(line) or ["<unk>"] for line in src_lines[i:i + batch_size]]
         results = translator.translate_batch(
             batch,
             beam_size=beam_size or decode.get("beam_size", 5),
             max_decoding_length=decode.get("max_decoding_length", 256),
+            max_input_length=decode.get("max_input_length", 1024),
         )
-        out.extend(tgt_tok.decode(r.hypotheses[0]) for r in results)
+        out.extend(text.decode(r.hypotheses[0]) for r in results)
     return out
 
 

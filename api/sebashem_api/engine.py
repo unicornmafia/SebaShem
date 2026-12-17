@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sebashem_api.alignment import place_markers
-from sebashem_text import MarkedText, get_tokenizer, respell
-from sebashem_text.tokenizers import SPACE_MARK
+from sebashem_text import MarkedText
+from sebashem_text.model_input import ModelText
 
 log = logging.getLogger(__name__)
 
@@ -32,11 +32,8 @@ class Seq2SeqModel:
 
         self.path = path
         self.manifest = json.loads((path / MANIFEST).read_text())
-        self.src_tokenizer = get_tokenizer(self.manifest["tokenizers"]["src"])
-        self.tgt_tokenizer = get_tokenizer(self.manifest["tokenizers"]["tgt"])
+        self.text = ModelText(path, self.manifest)
         self.decode = self.manifest.get("decode", {})
-        # Respelling into the training data's convention (e.g. i -> j), recorded by the trainer.
-        self.input_respell = self.manifest.get("input_respell") or {}
         self.batch_size = batch_size
         self.translator = ctranslate2.Translator(str(path), device=device, compute_type=compute_type,
                                                  inter_threads=inter_threads, intra_threads=intra_threads)
@@ -52,26 +49,34 @@ class Seq2SeqModel:
     def translate(self, texts: list[str], beam_size: int | None = None,
                   with_alignment: bool = False) -> list[Hypothesis]:
         """Translate each text; empty inputs give empty outputs. ``score`` is the mean token log-probability."""
-        results: list[Hypothesis] = [Hypothesis("", None)] * len(texts)
+        return [hyps[0] for hyps in self.n_best(texts, 1, beam_size, with_alignment)]
+
+    def n_best(self, texts: list[str], n: int, beam_size: int | None = None,
+               with_alignment: bool = False) -> list[list[Hypothesis]]:
+        """Up to ``n`` hypotheses for each text, best first."""
+        results: list[list[Hypothesis]] = [[Hypothesis("", None)] for _ in texts]
         todo = [(i, toks) for i, t in enumerate(texts)
-                if (toks := self.src_tokenizer.encode(respell(t, self.input_respell)))]
+                if (toks := self.text.encode(t))]
         for start in range(0, len(todo), self.batch_size):
             chunk = todo[start:start + self.batch_size]
             outputs = self.translator.translate_batch(
                 [toks for _, toks in chunk],
-                beam_size=beam_size or self.decode.get("beam_size", 5),
+                beam_size=max(n, beam_size or self.decode.get("beam_size", 5)),
+                num_hypotheses=n,
                 max_decoding_length=self.decode.get("max_decoding_length", 256),
+                max_input_length=self.decode.get("max_input_length", 1024),
                 # With the default length_penalty=1 the score is the length-normalized log-probability.
                 return_scores=True,
                 return_attention=with_alignment,
             )
             for (i, _), out in zip(chunk, outputs):
-                tokens = out.hypotheses[0]
-                alignment = None
-                if with_alignment:
-                    alignment = [max(range(len(row)), key=row.__getitem__) for row in out.attention[0]]
-                results[i] = Hypothesis(self.tgt_tokenizer.decode(tokens), round(out.scores[0], 4), tokens,
-                                        alignment)
+                results[i] = []
+                for k, tokens in enumerate(out.hypotheses):
+                    alignment = None
+                    if with_alignment:
+                        alignment = [max(range(len(row)), key=row.__getitem__) for row in out.attention[k]]
+                    results[i].append(Hypothesis(self.text.decode(tokens), round(out.scores[k], 4), tokens,
+                                                 alignment))
         return results
 
 
@@ -84,26 +89,23 @@ def translate_marked(model, inputs: list[MarkedText], beam_size: int | None = No
     """
     need_alignment = any(m.labels for m in inputs)
     hyps = model.translate([m.text for m in inputs], beam_size=beam_size, with_alignment=need_alignment)
-    out = []
-    for marked, hyp in zip(inputs, hyps):
-        if not marked.labels:
-            out.append((hyp, MarkedText([hyp.text], [], " ")))
-            continue
-        tokens = hyp.tokens
-        positions = [len(model.src_tokenizer.encode(marked.prefix(i))) for i in range(len(marked.labels))]
-        if model.tgt_tokenizer.name == "chars":
-            # Only cut between words.
-            allowed = [p for p in range(len(tokens) + 1) if p in (0, len(tokens)) or tokens[p - 1] == SPACE_MARK]
-        else:
-            allowed = list(range(len(tokens) + 1))
-        if hyp.alignment is None or not tokens:
-            cuts = [0 if k == 0 else len(tokens) for k in positions]
-        else:
-            cuts = place_markers(hyp.alignment, positions, allowed)
-        bounds = [0, *cuts, len(tokens)]
-        pieces = [model.tgt_tokenizer.decode(tokens[a:b]) for a, b in zip(bounds, bounds[1:])]
-        out.append((hyp, MarkedText(pieces, marked.labels, " ")))
-    return out
+    return [(hyp, mark_output(model, marked, hyp)) for marked, hyp in zip(inputs, hyps)]
+
+
+def mark_output(model, marked: MarkedText, hyp: Hypothesis) -> MarkedText:
+    """The hypothesis text with the input's line markers placed in it."""
+    if not marked.labels:
+        return MarkedText([hyp.text], [], " ")
+    tokens = hyp.tokens
+    positions = [model.text.position(marked.prefix(i)) for i in range(len(marked.labels))]
+    allowed = model.text.cuts(tokens)
+    if hyp.alignment is None or not tokens:
+        cuts = [0 if k == 0 else len(tokens) for k in positions]
+    else:
+        cuts = place_markers(hyp.alignment, positions, allowed)
+    bounds = [0, *cuts, len(tokens)]
+    pieces = [model.text.decode(tokens[a:b]) for a, b in zip(bounds, bounds[1:])]
+    return MarkedText(pieces, marked.labels, " ")
 
 
 def load_model(settings, name: str, expected_task: str) -> Seq2SeqModel | None:

@@ -1,12 +1,13 @@
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from sebashem_trainer.config import load_config
 from sebashem_trainer.corpus.jsesh import parse_gly
 from sebashem_trainer.corpus.nederhof import parse_nederhof_file, preprocess_translation, preprocess_translit
-from sebashem_trainer.corpus.tla import load_wordlist, tla_translit_to_mdc
+from sebashem_trainer.corpus.tla import load_wordlist, tla_translit_scholarly, tla_translit_to_mdc
 from sebashem_trainer.dataset import Example, prepare, split_examples, train_files
 from sebashem_trainer.onmt_runner import write_onmt_config
 
@@ -76,9 +77,16 @@ def test_prepare_writes_tokenized_files(tmp_path: Path):
 
 
 def test_tla_translit_to_mdc():
-    assert tla_translit_to_mdc("ḥm.t =f") == "Hm .t .f"
-    assert tla_translit_to_mdc("nḏ (w)di̯ r =s") == "nD wdi r .s"
-    assert tla_translit_to_mdc("kꜣ(.PL) s.tPL Ꞽmn-m-ḥꜣ.t ẖr") == "kA s .t imn m HA .t Xr"
+    assert tla_translit_to_mdc("ḥm.t =f") == "Hmt .f"
+    assert tla_translit_to_mdc("nḏ (w)di̯ r =s") == "nD wd r .s"
+    assert tla_translit_to_mdc("kꜣ(.PL) s.tPL Ꞽmn-m-ḥꜣ.t ẖr") == "kAw swt imn m HAt Xr"
+
+
+def test_tla_number_endings():
+    cases = {"nṯr.PL": "nTrw", "kꜣ(.PL)": "kAw", "ḥm.t.PL": "Hmwt", "sr.w.PL": "srw", "ḥꜣ.tꞽ.PL": "HAtiw",
+             "rmn.DU": "rmnwy", "ꞽr.t.DU": "irty", "bb.wꞽ.DU": "bbwy", "wr-mḏ.PL-šmꜥ.w": "wr-mDw-Smaw",
+             "ḥpt": "Hpt"}
+    assert {k: tla_translit_scholarly(k) for k in cases} == cases
 
 
 def test_tla_wordlist(tmp_path):
@@ -115,3 +123,57 @@ def test_corpora_holdout_and_train_only(tmp_path: Path):
     onmt = yaml.safe_load(write_onmt_config(cfg).read_text())
     assert onmt["data"]["sinuhe"]["weight"] == 3
     assert "weight" not in onmt["data"]["lexicon"]
+
+
+def test_aes_endings_and_signs():
+    from sebashem_trainer.corpus.aes import _signs, _translit
+    words = lambda *w: [{"written_form": x} for x in w]
+    assert _translit(words("sr.w[.pl]", "ḥm,t.pl", "Tꜣ.du", "j:nḏ", "kꜣ≡j"))[1] == "srw Hmwt tAwy inD kA=i"
+    stative = [{"written_form": "sḏr.kw", "inflection": "pseudoParticiple"}]
+    assert _translit(stative) == ("sDr .kw", "sDr=kw")
+    assert _signs({"written_form": "ḥr", "hiero": "D2-Z1"}) == "D2-Z1"
+    assert _signs({"written_form": "=(j)"}) == ""          # not written
+    assert _signs({"written_form": "ḥr"}) is None          # signs not recorded
+    assert _signs({"written_form": "ḥr", "hiero": "D2-//"}) is None
+
+
+def test_aligner_finds_phrase_ends():
+    from sebashem_trainer.corpus.align import SignSounds
+    words = [(["F35"], "nfr", 9), (["F35", "I9", "D21"], "nfr", 9), (["D21"], "r", 9), (["O1", "Z1"], "pr", 9),
+             (["O1"], "pr", 9), (["I9"], "f", 9), (["R8"], "nTr", 9), (["R8", "A40"], "nTr", 9)]
+    sounds = SignSounds.train(words)
+    signs = ["R8", "A40", "F35", "I9", "D21", "D21", "O1", "Z1", "I9"]
+    cuts, scores = sounds.align(signs, [["nTr", "nfr"], ["r", "pr", "f"]])
+    assert cuts == [5, 9] and min(scores) > -1.5
+
+
+def test_res_to_mdc():
+    pytest.importorskip("ply")
+    from sebashem_trainer.corpus.res import res_to_mdc
+    assert res_to_mdc("[hrl]![red]insert[b](D,d)-i-n-Sms-w-A1-![black]i-q:r:Y1") == \
+        "I10&D46-M17-N35-T18-G43-A1-M17-N29:D21:Y1"
+    assert res_to_mdc("cartouche(N5:V30-F9:[sep=0.5]X1*X1)-empty[shade]") == "<-N5:V30-F9:X1*X1->-//"
+
+
+def test_clean_german():
+    from sebashem_trainer.corpus.german import clean_translation, is_english
+    assert clean_translation("(Denn) zu lügen ist ihr Gemüse (?; oder: Beschäftigung), [sagt] er.") == \
+        "Denn zu lügen ist ihr Gemüse, sagt er."
+    assert is_english("I repelled the attackers of the barque") and not is_english("Er ist der Sohn des Königs")
+
+
+def test_conventional_spelling():
+    form = lambda w, g="": tla_translit_scholarly(w, g)
+    assert form("ꞽri̯.n =f", "V\\tam.act-ant:stpr -3sg.m") == "ir.n=f"
+    assert form("ꞽri̯.t", "V\\inf") == "irt" and form("mꜣꜣ.t =f", "V\\tam.act:stpr -3sg.m") == "mAA.t=f"
+    assert form("ḥtp.tꞽ", "V\\res-2sg.m") == "Htp=ti"
+    assert form("rḏi̯.n =f di̯ =f") == "rDi.n=f di=f"
+    assert form("rʾ =f ꞽm.ꞽ-rʾ-pr r nʾ.t =f") == "rA=f imi-rA-pr r niwt=f"
+    assert form("zꜣ.t n.ꞽ.t Rꜥw nswt Nꞽ.t") == "sAt nt ra nsw nit"
+
+
+def test_merged_signs():
+    from sebashem_text import get_tokenizer
+    encode = get_tokenizer("merged_signs").encode
+    assert encode("R8-3") == encode("R8:Z2") == encode("R8-Z1*Z1*Z1") == encode("R8:Z3A") == ["R8", "Z2"]
+    assert encode("nn-V31A") == ["M22", "M22", "V31"]

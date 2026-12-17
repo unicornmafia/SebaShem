@@ -9,6 +9,12 @@ class TextRequest(BaseModel):
     beam_size: int | None = Field(None, ge=1, le=16)
 
 
+class JointRequest(TextRequest):
+    candidates: int = Field(10, ge=1, le=16, description="Transliterations to consider per segment")
+    translit_weight: float = Field(0.8, ge=0, le=1, description="Share of the joint score that comes from the "
+                                                                "transliteration; the rest is the translation's")
+
+
 class GlyRequest(BaseModel):
     text: str = Field(..., min_length=1, description="The contents of a JSesh .gly file, or plain MdC lines.")
     beam_size: int | None = Field(None, ge=1, le=16)
@@ -53,6 +59,21 @@ class PipelineSegment(TransliterationSegment):
     translation_source: str = "model"
 
 
+class JointCandidate(BaseModel):
+    transliteration: str
+    transliteration_score: float
+    translation: str
+    translation_score: float
+    joint_score: float = Field(..., description="Weighted mean of the two scores (mean token log-probabilities)")
+
+
+class JointSegment(PipelineSegment):
+    joint_score: float | None = Field(None, description="The chosen pair's score; null when either text is "
+                                                        "from the lexicon")
+    candidates: list[JointCandidate] = Field(..., description="The pairs compared, best first; empty when the "
+                                                              "transliteration is from the lexicon")
+
+
 class TransliterationResponse(BaseModel):
     segments: list[TransliterationSegment]
     transliteration: str
@@ -68,3 +89,7 @@ class PipelineResponse(BaseModel):
     glyphs: str
     transliteration: str
     translation: str
+
+
+class JointResponse(PipelineResponse):
+    segments: list[JointSegment]

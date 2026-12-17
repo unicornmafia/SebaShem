@@ -1,0 +1,65 @@
+# MdC hieroglyph codes -> transliteration, trained on the prepared corpora
+# (`sebashem-train corpora`, see README): TLA, AES and St Andrews, all in one spelling,
+# plus dictionary spellings. No copy of Sinuhe is trained on; it is the test text.
+# Relative paths are relative to this file.
+
+task: mdc2translit
+name: mdc2translit
+work_dir: ../work/mdc2translit-corpora
+output_dir: ../work/models
+
+tokenizers: {src: merged_signs}   # plural strokes etc. differ between sources
+
+translit_style: scholarly   # sDm.n=f, iy=kwi, Hmt=f
+
+sources:
+  - {type: prepared, path: ../work/corpora/tla.jsonl, corpus: tla}
+  - {type: prepared, path: ../work/corpora/aes.jsonl, corpus: aes}
+  - {type: prepared, path: ../work/corpora/st_andrews.jsonl, corpus: st_andrews}
+  # Stretches of a few words from the TLA and AES sentences.
+  - {type: prepared, path: ../work/corpora/fragments.jsonl, corpus: fragments}
+  - {type: prepared, path: ../work/corpora/sinuhe.jsonl, corpus: sinuhe, dedupe: none}
+  - type: tla_wordlist
+    path: ../../../SebaSebaDictionary/dictionaries/tla_wordlist.jsonl
+    corpus: lexicon
+    train_only: true
+  - type: dictionary
+    path: ../../../SebaSebaDictionary/entries.json
+    corpus: lexicon
+    train_only: true
+
+dedupe: pair
+
+corpus_weights: {tla: 4, aes: 4, st_andrews: 3, fragments: 4, lexicon: 2}
+
+split: {strategy: by_origin, val: [valid], test: [test]}
+
+device: auto
+
+onmt:
+  batch_type: tokens
+  batch_size: 4096
+  enc_layers: 4
+  dec_layers: 4
+  heads: 8
+  hidden_size: 384
+  word_vec_size: 384
+  transformer_ff: 1536
+  train_steps: 24000   # 44000 was no better
+  valid_steps: 2000
+  save_checkpoint_steps: 2000
+  learning_rate: 1
+  warmup_steps: 3000
+  max_grad_norm: 1
+  dropout: [0.2]
+  attention_dropout: [0.1]
+
+export:
+  quantization: int8
+  checkpoint: best
+  alignment_layer: -2
+  alignment_heads: 0
+
+decode:
+  beam_size: 5
+  max_decoding_length: 512

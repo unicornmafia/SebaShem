@@ -44,6 +44,8 @@ ALIASES = {
     "nsw": "M23", "dw": "N26", "tA": "N16", "pt": "N1", "Axt": "N27",
     "niwt": "O49", "wr": "G36", "aA": "O29", "Sms": "T18", "Hr": "D2",
     "tp": "D1",
+    "mi": "W19", "SA": "M8", "xt": "M3", "TA": "G47", "mt": "D52", "HD": "T3", "wn": "E34",
+    "md": "S43", "wa": "T21", "snD": "G54", "sDm": "F21", "Tz": "S24", "wD": "V25", "Dba": "D50",
 }
 
 OPERATORS = frozenset("-:*&()<>")
@@ -149,6 +151,25 @@ def sign_codes(mdc: str) -> list[str]:
     sign sequences, like the TLA corpus and dictionary spellings.
     """
     return [canonical_sign(t) for t in tokenize_mdc(mdc) if t not in OPERATORS and t != "//"]
+
+
+# Ways of writing the same sign that sources choose between: three strokes (JSesh ``3``,
+# TLA ``Z2`` / ``Z3``) and small variants of shape. A number three looks like the plural too.
+_VARIANTS = {
+    **dict.fromkeys(("3", "Z2A", "Z2B", "Z2C", "Z2D", "Z3", "Z3A", "Z3B", "Z15B"), "Z2"),
+    "1": "Z1", "Z15": "Z1", "2": "Z4", "Z4A": "Z4", "Z15A": "Z4", "V31A": "V31", "Aa15": "Aa13",
+}
+
+
+def merged_sign_codes(mdc: str) -> list[str]:
+    """:func:`sign_codes` with variants of a sign merged: ``3``, ``Z3`` and ``Z1*Z1*Z1`` are all ``Z2``."""
+    out: list[str] = []
+    for code in sign_codes(mdc):
+        for sign in (["M22", "M22"] if code == "nn" else [_VARIANTS.get(code, code)]):
+            out.append(sign)
+            if out[-3:] == ["Z1"] * 3:
+                out[-3:] = ["Z2"]
+    return out
 
 
 def unicode_to_gardiner(ch: str) -> str | None:

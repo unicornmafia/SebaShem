@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -5,6 +7,7 @@ from sebashem_api import main
 from sebashem_api.alignment import best_cut, place_markers
 from sebashem_api.engine import Hypothesis
 from sebashem_text import get_tokenizer
+from sebashem_text.model_input import ModelText
 
 
 class FakeModel:
@@ -13,19 +16,21 @@ class FakeModel:
     def __init__(self, task, fn, src_tokenizer, tgt_tokenizer):
         self.task = task
         self.fn = fn
-        self.src_tokenizer = get_tokenizer(src_tokenizer)
-        self.tgt_tokenizer = get_tokenizer(tgt_tokenizer)
+        self.text = ModelText(Path("."), {"tokenizers": {"src": src_tokenizer, "tgt": tgt_tokenizer}})
         self.calls = []
 
     def translate(self, texts, beam_size=None, with_alignment=False):
         self.calls.append(texts)
         out = []
         for t in texts:
-            tokens = self.tgt_tokenizer.encode(self.fn(t))
-            n_src = len(self.src_tokenizer.encode(t))
+            tokens = self.text.tgt_tokenizer.encode(self.fn(t))
+            n_src = len(self.text.encode(t))
             alignment = [i * n_src // len(tokens) for i in range(len(tokens))] if with_alignment else None
-            out.append(Hypothesis(self.tgt_tokenizer.decode(tokens), -0.1, tokens, alignment))
+            out.append(Hypothesis(self.text.decode(tokens), -0.1, tokens, alignment))
         return out
+
+    def n_best(self, texts, n, beam_size=None, with_alignment=False):
+        return [[h] for h in self.translate(texts, beam_size, with_alignment)]
 
     def info(self):
         return {"name": self.task, "task": self.task}
@@ -100,6 +105,53 @@ def test_marker_on_its_own_line_opens_next_segment(client):
     (seg,) = r.json()["segments"]
     assert seg["marked"]["mdc"] == "|B276-D21-N16"
     assert seg["marked"]["translation"] == "|B276 W0 W1"
+
+
+def _fake_n_best(models, monkeypatch, readings, english_scores):
+    """Model 1 offers ``readings`` (text, score); model 2 upper-cases and scores by input text."""
+    def n_best(texts, n, beam_size=None, with_alignment=False):
+        return [[Hypothesis(t, s, get_tokenizer("chars").encode(t), [0] * len(t) if with_alignment else None)
+                 for t, s in readings[:n]] for _ in texts]
+
+    def translate(texts, beam_size=None, with_alignment=False):
+        models["translit2eng"].calls.append(texts)
+        return [Hypothesis(t.upper(), english_scores[t], t.upper().split(),
+                           list(range(len(t.split()))) if with_alignment else None) for t in texts]
+    monkeypatch.setattr(models["mdc2translit"], "n_best", n_best)
+    monkeypatch.setattr(models["translit2eng"], "translate", translate)
+
+
+def test_joint_prefers_the_best_pair(client, models, monkeypatch):
+    # "aa bb" is the best transliteration alone; "cc dd" wins with its translation.
+    _fake_n_best(models, monkeypatch, [("aa bb", -0.2), ("cc dd", -0.4)], {"aa bb": -2.0, "cc dd": -0.5})
+    r = client.post("/v1/pipeline/joint", json={"text": "D21-N16", "translit_weight": 0.5})
+    (seg,) = r.json()["segments"]
+    assert (seg["transliteration"], seg["translation"], seg["joint_score"]) == ("cc dd", "CC DD", -0.45)
+    assert [c["joint_score"] for c in seg["candidates"]] == [-0.45, -1.1]
+
+    for options in ({"translit_weight": 1}, {"candidates": 1}):
+        r = client.post("/v1/pipeline/joint", json={"text": "D21-N16", **options})
+        assert r.json()["transliteration"] == "aa bb"
+
+
+def test_joint_merges_readings_the_translator_cannot_tell_apart(client, models, monkeypatch):
+    _fake_n_best(models, monkeypatch, [("sDm=f", -0.2), ("sDm.f", -0.3)], {"sDm .f": -1.0})
+    (seg,) = client.post("/v1/pipeline/joint", json={"text": "D21"}).json()["segments"]
+    assert models["translit2eng"].calls == [["sDm .f"]]
+    assert [c["transliteration"] for c in seg["candidates"]] == ["sDm=f"]
+
+
+def test_joint_places_markers(client):
+    (seg,) = client.post("/v1/pipeline/joint", json={"text": "A1_:3-G17-|R12-D21_-N16-!"}).json()["segments"]
+    assert seg["marked"]["transliteration"] == "w0 w1 w2 |R12 w3 w4"
+    assert seg["marked"]["translation"] == "W0 W1 W2 |R12 W3 W4"
+
+
+def test_joint_uses_lexicon_for_words(lexicon_client):
+    (seg,) = lexicon_client.post("/v1/pipeline/joint", json={"text": "U6-D21-X1"}).json()["segments"]
+    assert (seg["transliteration"], seg["transliteration_source"]) == ("mryt", "lexicon")
+    assert seg["translation_source"] == "lexicon"
+    assert seg["joint_score"] is None and seg["candidates"] == []
 
 
 class FakeSplitter:

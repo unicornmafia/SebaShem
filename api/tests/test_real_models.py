@@ -48,3 +48,14 @@ def test_translate_places_marker(client):
     marked = seg["marked"]["translation"]
     assert marked.count("|(12)") == 1
     assert marked.replace(" |(12)", "").replace("|(12) ", "") == seg["translation"]
+
+
+def test_joint(client):
+    _require("translit2eng")
+    _require("mdc2translit")
+    r = client.post("/v1/pipeline/joint", json={"text": "D21:Q3-D36:X1-F4:D36", "candidates": 5})
+    assert r.status_code == 200
+    seg = r.json()["segments"][0]
+    scores = [c["joint_score"] for c in seg["candidates"]]
+    assert 1 < len(scores) <= 5 and scores == sorted(scores, reverse=True)
+    assert seg["joint_score"] == scores[0]

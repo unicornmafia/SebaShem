@@ -6,7 +6,7 @@ import glob
 import os
 from pathlib import Path
 
-from sebashem_trainer.corpus import dictionary, grammar, jsesh, nederhof, tabular, tla
+from sebashem_trainer.corpus import dictionary, grammar, jsesh, nederhof, prepared, tabular, tla
 from sebashem_trainer.records import Record
 
 
@@ -61,5 +61,7 @@ def load_source(spec: dict, base_dir: Path) -> list[Record]:
                                  min_count=spec.get("min_count", 1))
     if kind == "dictionary":
         return dictionary.load(_require(resolve_path(spec["path"], base_dir)), origin)
+    if kind == "prepared":
+        return prepared.load(_require(resolve_path(spec["path"], base_dir)))
     raise ValueError(f"unknown source type {kind!r}; expected nederhof, grammar, jsesh, csv, parallel, "
-                     "alternating, tla, tla_wordlist or dictionary")
+                     "alternating, tla, tla_wordlist, dictionary or prepared")

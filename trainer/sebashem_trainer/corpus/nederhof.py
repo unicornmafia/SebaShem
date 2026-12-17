@@ -33,7 +33,8 @@ def parse_nederhof_file(path: Path) -> list[tuple[str | None, str, str]]:
     return out
 
 
-def preprocess_translation(t: str) -> str:
+def strip_tags(t: str) -> str:
+    """The translation without notes and position tags, punctuation and capitals kept."""
     if "<" in t or ">" in t:
         t = t.replace("\n", " ")
         t = re.sub(r"(<note>.+?</note>)", "", t)
@@ -48,7 +49,11 @@ def preprocess_translation(t: str) -> str:
         t = re.sub(r"<I{1,2}", "", t)
         t = t.replace("b>", "")
     t = t.replace("&quot;", "")
-    t = t.replace("\r\n", " ").replace("\n", " ")
+    return t.replace("\r\n", " ").replace("\n", " ")
+
+
+def preprocess_translation(t: str) -> str:
+    t = strip_tags(t)
     t = t.replace(".", " .").replace("[ . . .]", "[...]").replace("l .p .h .", "l.p.h.").replace("!", "")
     t = (t.replace(",", "").replace("???", "...").replace("?", "").replace("'", "")
          .replace("(", "").replace(")", "").replace("{", "").replace("}", "")

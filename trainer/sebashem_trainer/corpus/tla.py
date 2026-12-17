@@ -22,45 +22,93 @@ from sebashem_text import (
     scholarly_transliteration,
     unicode_to_mdc_translit,
 )
+from sebashem_trainer.corpus.spelling import (
+    NOMINAL, STATIVE, UNSURE, VERB, conventional_letters, join_endings,
+)
 from sebashem_trainer.records import Record
 
-_MORPH_MARKER = re.compile(r"\(?\.?(?:PL|DU)\)?")
+# TLA marks number after the word instead of writing the ending: nṯr.PL, ḥtp.t.PL, kꜣ(.PL), rmn.DU.
+_NUMBER_MARKER = re.compile(r"(?P<word>[^\s\-=]*?)[.,]?(?P<number>PL|DU)(?=$|[\s\-=.,])")
+# Angle brackets come in three Unicode pairs.
+_ANGLES = "\u27e8\u27e9\u2329\u232a\u3008\u3009"
+_MARKER_BRACKETS = re.compile(rf"[()\[\]⸢⸣{_ANGLES}⸮?](?=[.,()\[\]⸢⸣{_ANGLES}⸮?]*(?:PL|DU))"
+                              rf"|(?<=PL)[)\]⸣{_ANGLES}?]+|(?<=DU)[)\]⸣{_ANGLES}?]+")
+
+
+def _with_number_ending(word: str, number: str) -> str:
+    stem, dot, ending = word.rpartition(".")
+    if not dot:
+        return word + (".w" if number == "PL" else ".wy") if word else ""
+    ending = ending.replace("ꞽ", "i").replace("j", "i")
+    if number == "PL":
+        if ending.endswith("t") and not ending.endswith("wt"):
+            ending = ending[:-1] + "wt"
+        elif not ending.endswith(("w", "wt")):
+            ending += "w" if ending.endswith(("i", "y")) else ".w"
+    elif ending.endswith("t"):
+        ending += "y"
+    elif ending.endswith(("ti", "wi")):
+        ending = ending[:-1] + "y"
+    elif ending.endswith("w"):
+        ending += "y"
+    elif not ending.endswith(("ty", "wy")):
+        ending += ".wy"
+    return f"{stem}.{ending}"
+
+
+def write_number_endings(text: str) -> str:
+    """Spell out the plural and dual: ``nṯr.PL`` -> ``nṯr.w``, ``ḥm.t.PL`` -> ``ḥm.wt``,
+    ``sr.w.PL`` -> ``sr.w``, ``rmn.DU`` -> ``rmn.wy``, ``ꞽr.t.DU`` -> ``ꞽr.ty``."""
+    if "PL" not in text and "DU" not in text:
+        return text
+    text = re.sub(r"\{[.,]?(?:PL|DU)\}", "", text)  # a plural the editor deletes
+    text = _MARKER_BRACKETS.sub("", text)
+    text = re.sub(r"[.,]?(PL|DU)[.,]?t\b", r".t.\1", text)  # wꜣ.PLt
+    return _NUMBER_MARKER.sub(lambda m: _with_number_ending(m["word"].replace(",", "."), m["number"]), text)
 
 
 def _tla_letters(text: str) -> str:
     """TLA's Unicode transliteration -> MdC-ASCII letters, keeping ``=`` and ``.``."""
-    s = _MORPH_MARKER.sub("", text)
+    s = write_number_endings(conventional_letters(text.replace("≡", "=")))  # kꜣ≡ꞽ -> kA=i
     # TLA writes the special phonemes with Unicode letters, so capitals only mark
     # names (Wnis, Ꞽmn); lowercase before MdC ASCII gives case a meaning (h/H, s/S).
     s = s.lower()
     s = s.replace("\u1e96", "X").replace("h\u0331", "X").replace("\u1e71", "t").replace("\u02be", "")
     s = unicode_to_mdc_translit(s)
+    s = s.replace("u\u032f", "w").replace("ı", "i")  # zꜣu̯ -> zAw
+    s = s.replace(":", ".")  # ꞽ:nḏ -> i.nD
     s = re.sub("[\u0300-\u036f]", "", s)  # remaining combining marks, e.g. the breve in i̯ / u̯
-    return re.sub(r"[!+~/]|[\U00013000-\U0001343F]", "", s)
+    return re.sub(rf"[!+~/⁝ø⸢⸣{_ANGLES}]|[\U00013000-\U0001343F]", "", s)
 
 
-def tla_translit_to_mdc(text: str) -> str:
-    """``ḥm.t =f``, ``(w)di̯``, ``kꜣ(.PL)`` -> MdC-ASCII corpus format (``Hm .t .f``, ``wdi``, ``kA``)."""
-    return normalize_transliteration(_tla_letters(text))
+def _form(gloss: str) -> str:
+    """Which endings a word takes, from TLA's glossing (``V\\res-3sg.m``, ``N.f:sg``)."""
+    if "\\res" in gloss:
+        return STATIVE
+    if re.match(r"V\S*\\(?:inf|ptcp|rel)", gloss):
+        return NOMINAL
+    if gloss == "V":
+        return UNSURE
+    return VERB if re.match(r"(?:V|AUX)(?![a-z])", gloss) else NOMINAL
 
 
-def tla_translit_scholarly(text: str, glossing: str = "") -> str:
-    """``ḥm.t =f``, ``ḥtp.w`` (glossed stative) -> ``Hm.t=f``, ``Htp=w``.
-
-    TLA writes suffix pronouns as ``=`` tokens but the stative ending with ``.``;
-    the glossing (``V\\res-3sg.m``) says which words are statives.
-    """
+def tla_words(text: str, glossing: str = "") -> list[str]:
+    """Each TLA token (suffix pronouns are their own) in the common spelling."""
     words, glosses = text.split(), glossing.split()
     if len(glosses) != len(words):
         glosses = [""] * len(words)
-    out = []
-    for word, gloss in zip(words, glosses):
-        word = _tla_letters(word)
-        if "\\res" in gloss and "." in word.lstrip("="):
-            i = word.rfind(".")
-            word = word[:i] + "=" + word[i + 1:]
-        out.append(word)
-    return scholarly_transliteration(" ".join(out))
+    return [join_endings(re.sub(r"[(){}\[\]]", "", _tla_letters(w)), _form(g)) for w, g in zip(words, glosses)]
+
+
+def tla_translit_scholarly(text: str, glossing: str = "") -> str:
+    """``ḥm.t =f``, ``ḥtp.w`` (glossed as a stative) -> ``Hmt=f``, ``Htp=w``;
+    see :mod:`sebashem_trainer.corpus.spelling`."""
+    return scholarly_transliteration(" ".join(tla_words(text, glossing)))
+
+
+def tla_translit_to_mdc(text: str, glossing: str = "") -> str:
+    """``ḥm.t =f``, ``kꜣ.PL`` -> MdC-ASCII corpus format (``Hmt .f``, ``kAw``)."""
+    return normalize_transliteration(tla_translit_scholarly(text, glossing))
 
 
 def _read_jsonl(path: Path):
@@ -77,7 +125,7 @@ def load_sentences(path: Path, origin: str | None, with_translation: bool) -> li
         records.append(Record(
             origin=origin or path.name,
             mdc=hieroglyphs_to_mdc(row.get("hieroglyphs", "")) or None,
-            translit=tla_translit_to_mdc(row.get("transliteration", "")) or None,
+            translit=tla_translit_to_mdc(row.get("transliteration", ""), row.get("glossing", "")) or None,
             translation=normalize_translation(translation) if translation else None,
             translit_scholarly=tla_translit_scholarly(row.get("transliteration", ""),
                                                       row.get("glossing", "")) or None,
