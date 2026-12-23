@@ -11,7 +11,7 @@ class TextRequest(BaseModel):
 
 class JointRequest(TextRequest):
     candidates: int = Field(10, ge=1, le=16, description="Transliterations to consider per segment")
-    translit_weight: float = Field(0.8, ge=0, le=1, description="Share of the joint score that comes from the "
+    translit_weight: float = Field(0.5, ge=0, le=1, description="Share of the joint score that comes from the "
                                                                 "transliteration; the rest is the translation's")
 
 

@@ -124,7 +124,7 @@ def _fake_n_best(models, monkeypatch, readings, english_scores):
 def test_joint_prefers_the_best_pair(client, models, monkeypatch):
     # "aa bb" is the best transliteration alone; "cc dd" wins with its translation.
     _fake_n_best(models, monkeypatch, [("aa bb", -0.2), ("cc dd", -0.4)], {"aa bb": -2.0, "cc dd": -0.5})
-    r = client.post("/v1/pipeline/joint", json={"text": "D21-N16", "translit_weight": 0.5})
+    r = client.post("/v1/pipeline/joint", json={"text": "D21-N16"})  # the default weight, 0.5
     (seg,) = r.json()["segments"]
     assert (seg["transliteration"], seg["translation"], seg["joint_score"]) == ("cc dd", "CC DD", -0.45)
     assert [c["joint_score"] for c in seg["candidates"]] == [-0.45, -1.1]

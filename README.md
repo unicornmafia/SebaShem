@@ -79,23 +79,28 @@ segments joined into top-level `glyphs`, `transliteration` and `translation` str
 `/v1/pipeline` translates only the best transliteration. This endpoint translates the
 `candidates` best ones (default 10, max 16) and keeps the pair with the highest
 `translit_weight * transliteration_score + (1 - translit_weight) * translation_score`
-(default weight 0.8). It is slower, as each candidate is translated.
+(default weight 0.5). It is slower, as each candidate is translated.
 
 Both scores are mean log-probabilities per token. The literal joint probability
 `P(translit | mdc) * P(english | translit)` uses totals, which favor short outputs: on
-the Sinuhe holdout it cut the English from 357 words to 248 (the references have 439).
-BLEU / chrF through the endpoints:
+a Sinuhe test it cut the English from 357 words to 248 (the references have 439).
 
-| | Sinuhe translit (39) | Sinuhe English (45) | TLA translit (499) | TLA English (499) ¹ |
-|---|---|---|---|---|
-| `/v1/pipeline` | 35.4 / 52.0 | 10.6 / 26.9 | 52.4 / 63.0 | 1.2 / 14.4 |
-| joint, weight 0.8 | 41.5 / 56.6 | 14.6 / 30.2 | 51.9 / 62.4 | 1.4 / 14.6 |
-| joint, weight 0.5 | 43.0 / 55.1 | 15.1 / 30.2 | 48.9 / 60.7 | 1.6 / 14.6 |
+BLEU / chrF with the December models, on sentences they never trained on: all of Sinuhe
+(the test text) and the validation sentences of TLA, AES and St Andrews. English is
+compared lowercased and without punctuation; most TLA/AES references are machine-translated
+from German.
 
-The weight was chosen on these same sets, and the Sinuhe sets are small. The translator
-may have seen published Sinuhe translations in training, so expect less gain on other texts.
+| | Sinuhe (382) translit | English | TLA (194) translit | English | AES (205) translit | English | St Andrews (229) translit | English |
+|---|---|---|---|---|---|---|---|---|
+| `/v1/pipeline` | 58.6 / 71.0 | 13.3 / 36.1 | 72.0 / 82.0 | 39.1 / 54.3 | 52.4 / 68.4 | 19.9 / 38.0 | 69.7 / 78.0 | 12.4 / 33.8 |
+| joint, weight 1.0 | 58.9 / 71.1 | 13.3 / 36.0 | 72.3 / 81.9 | 39.9 / 54.8 | 53.3 / 68.6 | 19.3 / 38.1 | 70.5 / 78.6 | 13.2 / 34.7 |
+| joint, weight 0.8 | 58.7 / 71.1 | 13.5 / 36.2 | 72.9 / 82.2 | 40.6 / 55.7 | 54.7 / 69.2 | 18.9 / 38.2 | 69.4 / 78.1 | 13.4 / 35.3 |
+| joint, weight 0.5 (default) | 58.1 / 70.9 | 14.3 / 36.9 | 73.3 / 82.5 | 41.9 / 56.7 | 53.5 / 68.2 | 19.5 / 38.6 | 68.7 / 77.2 | 14.1 / 35.9 |
 
-¹ references are machine-translated from TLA's German, so only a rough guide.
+The gains are small (English chrF +0.6 to +2.4 at weight 0.5) and the sets are small, so
+differences under about 1 point may be noise. The validation sets also chose the models'
+checkpoints. The joint endpoint took about 6 times as long (Sinuhe: 123 s against 19 s on
+this Mac's CPU).
 
 ### Trilinear `.gly` output
 
