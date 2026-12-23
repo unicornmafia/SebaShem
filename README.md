@@ -96,7 +96,12 @@ from German.
 | joint, weight 1.0 | 58.9 / 71.1 | 13.3 / 36.0 | 72.3 / 81.9 | 39.9 / 54.8 | 53.3 / 68.6 | 19.3 / 38.1 | 70.5 / 78.6 | 13.2 / 34.7 |
 | joint, weight 0.8 | 58.7 / 71.1 | 13.5 / 36.2 | 72.9 / 82.2 | 40.6 / 55.7 | 54.7 / 69.2 | 18.9 / 38.2 | 69.4 / 78.1 | 13.4 / 35.3 |
 | joint, weight 0.5 (default) | 58.1 / 70.9 | 14.3 / 36.9 | 73.3 / 82.5 | 41.9 / 56.7 | 53.5 / 68.2 | 19.5 / 38.6 | 68.7 / 77.2 | 14.1 / 35.9 |
+| joint, weight 0.4 | 57.1 / 70.2 | 14.0 / 36.8 | 72.6 / 81.6 | 41.8 / 56.4 | 52.7 / 66.8 | 19.4 / 38.2 | 66.8 / 75.9 | 14.6 / 35.7 |
+| joint, weight 0.3 | 55.9 / 69.7 | 14.4 / 36.9 | 71.4 / 81.1 | 41.5 / 55.8 | 51.0 / 66.0 | 19.5 / 37.2 | 64.6 / 74.3 | 14.0 / 35.1 |
+| joint, weight 0.2 | 54.3 / 68.3 | 14.1 / 36.2 | 69.1 / 79.6 | 41.0 / 55.5 | 50.7 / 65.4 | 19.2 / 37.0 | 61.6 / 72.4 | 13.4 / 33.8 |
 
+Weight 0.5 gives the best English chrF on all four sets (tied with 0.3 on Sinuhe). Below
+it the transliteration gets worse (St Andrews chrF -5.6 at 0.2) and the English no better.
 The gains are small (English chrF +0.6 to +2.4 at weight 0.5) and the sets are small, so
 differences under about 1 point may be noise. The validation sets also chose the models'
 checkpoints. The joint endpoint took about 6 times as long (Sinuhe: 123 s against 19 s on
