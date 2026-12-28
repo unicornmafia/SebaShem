@@ -12,6 +12,8 @@ from fastapi.responses import PlainTextResponse
 from sebashem_api.engine import Hypothesis, Seq2SeqModel, load_model, mark_output, translate_marked
 from sebashem_api.trilinear import render_trilinear, trilinear
 from sebashem_api.schemas import (
+    Alternative,
+    AlternativesRequest,
     GlyRequest,
     JointCandidate,
     JointRequest,
@@ -118,10 +120,38 @@ def _normalized(marked: MarkedText, model: Seq2SeqModel) -> MarkedText:
     return MarkedText([model.text.normalize(p) for p in marked.pieces], marked.labels, " ")
 
 
+def _alternatives(model: Seq2SeqModel, seg: MarkedText, hyps: list[Hypothesis]) -> list[Alternative]:
+    """The distinct hypotheses, best first, each with the input's line markers placed in it."""
+    out, seen = [], set()
+    for hyp in hyps:
+        if hyp.text and hyp.text not in seen:
+            seen.add(hyp.text)
+            marked = mark_output(model, seg, hyp).render() if seg.labels else None
+            out.append(Alternative(text=hyp.text, score=hyp.score, marked=marked))
+    return out
+
+
+def _n_best_marked(model: Seq2SeqModel, inputs: list[MarkedText], n: int, beam_size: int | None,
+                   ) -> list[tuple[Hypothesis, MarkedText, list[Alternative]]]:
+    """Like translate_marked, with the n best hypotheses as alternatives; the main output is the first."""
+    n_best = model.n_best([m.text for m in inputs], n, beam_size=beam_size,
+                          with_alignment=any(m.labels for m in inputs))
+    return [(hyps[0], mark_output(model, m, hyps[0]), _alternatives(model, m, hyps)) for m, hyps in zip(inputs, n_best)]
+
+
 def _transliterate(request: Request, body: TextRequest) -> list[tuple[TransliterationSegment, MarkedText]]:
     segments = split_mdc_segments_marked(body.text)
     _check_size(request, body.text, segments)
-    results = translate_marked(_model(request, "mdc_model"), segments, beam_size=body.beam_size)
+    model = _model(request, "mdc_model")
+    if n := getattr(body, "alternatives", 0):
+        out = []
+        for seg, (hyp, translit, alternatives) in zip(segments, _n_best_marked(model, segments, n, body.beam_size)):
+            translit_seg, translit = _translit_segment(request, seg, hyp, translit)
+            if translit_seg.transliteration_source == "model":
+                translit_seg.alternatives = alternatives
+            out.append((translit_seg, translit))
+        return out
+    results = translate_marked(model, segments, beam_size=body.beam_size)
     return [_translit_segment(request, seg, hyp, translit) for seg, (hyp, translit) in zip(segments, results)]
 
 
@@ -225,8 +255,10 @@ def _joint(request: Request, body: JointRequest) -> list[JointSegment]:
             score = None
         candidates = [JointCandidate(transliteration=seg.transliteration,
                                      transliteration_score=seg.transliteration_score,
-                                     translation=hyp.text, translation_score=hyp.score, joint_score=s)
-                      for s, seg, _, hyp, _ in group if s is not None]
+                                     translation=hyp.text, translation_score=hyp.score, joint_score=s,
+                                     marked=MarkedLines(transliteration=translit.render(),
+                                                        translation=english.render()) if seg.line_markers else None)
+                      for s, seg, translit, hyp, english in group if s is not None]
         out.append(JointSegment(**chosen.model_dump(), joint_score=score, candidates=candidates))
     return out
 
@@ -245,28 +277,34 @@ def models(request: Request) -> dict:
 
 
 @app.post("/v1/transliterate", response_model=TransliterationResponse)
-def transliterate(body: TextRequest, request: Request) -> TransliterationResponse:
-    """MdC hieroglyphs -> transliteration (plus a Unicode rendering of the signs)."""
+def transliterate(body: AlternativesRequest, request: Request) -> TransliterationResponse:
+    """MdC hieroglyphs -> transliteration (plus a Unicode rendering of the signs), with the n best
+    transliterations of each segment when asked for ``alternatives``."""
     segments = [seg for seg, _ in _transliterate(request, body)]
     return TransliterationResponse(segments=segments, transliteration=" ".join(s.transliteration for s in segments))
 
 
 @app.post("/v1/translate", response_model=TranslationResponse)
-def translate(body: TextRequest, request: Request) -> TranslationResponse:
-    """Transliteration (MdC ASCII or Egyptological Unicode, one sentence per line) -> English."""
+def translate(body: AlternativesRequest, request: Request) -> TranslationResponse:
+    """Transliteration (MdC ASCII or Egyptological Unicode, one sentence per line) -> English, with the
+    n best translations of each line when asked for ``alternatives``."""
     model = _model(request, "translit_model")
     lines = _translit_lines(body.text, model.text.normalize)
     _check_size(request, body.text, lines)
-    results = translate_marked(model, lines, beam_size=body.beam_size)
+    if body.alternatives:
+        results = _n_best_marked(model, lines, body.alternatives, body.beam_size)
+    else:
+        results = [(hyp, english, []) for hyp, english in translate_marked(model, lines, beam_size=body.beam_size)]
     segments = []
-    for line, (hyp, english) in zip(lines, results):
+    for line, (hyp, english, alternatives) in zip(lines, results):
         text, score, source = hyp.text, hyp.score, "model"
         if gloss := _gloss(request, line.text):
             text, score, source = gloss, None, "lexicon"
-            english = _word_marked(gloss, line)
+            english, alternatives = _word_marked(gloss, line), []
         marked = MarkedLines(transliteration=line.render(), translation=english.render()) if line.labels else None
         segments.append(TranslationSegment(transliteration=line.text, translation=text, translation_score=score,
-                                           translation_source=source, line_markers=line.labels, marked=marked))
+                                           translation_source=source, line_markers=line.labels, marked=marked,
+                                           alternatives=alternatives))
     return TranslationResponse(segments=segments, translation=" ".join(s.translation for s in segments))
 
 

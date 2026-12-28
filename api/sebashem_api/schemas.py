@@ -15,6 +15,11 @@ class JointRequest(TextRequest):
                                                                 "transliteration; the rest is the translation's")
 
 
+class AlternativesRequest(TextRequest):
+    alternatives: int = Field(0, ge=0, le=16, description="Also return up to this many distinct outputs per segment "
+                                                          "(the n best, best first); the first is the main output")
+
+
 class GlyRequest(BaseModel):
     text: str = Field(..., min_length=1, description="The contents of a JSesh .gly file, or plain MdC lines.")
     beam_size: int | None = Field(None, ge=1, le=16)
@@ -26,6 +31,13 @@ class MarkedLines(BaseModel):
     mdc: str | None = None
     transliteration: str | None = None
     translation: str | None = None
+
+
+class Alternative(BaseModel):
+    text: str
+    score: float | None
+    marked: str | None = Field(None, description="The text with the segment's line markers in place (only when it "
+                                                 "has markers)")
 
 
 class GlyphSegment(BaseModel):
@@ -41,6 +53,8 @@ class TransliterationSegment(GlyphSegment):
     transliteration_score: float | None
     transliteration_source: str = Field("model", description="'lexicon' when the segment is a known spelling "
                                                               "of a word, read from the dictionaries")
+    alternatives: list[Alternative] = Field(default_factory=list, description="With 'alternatives': the n best "
+                                            "outputs, best first; empty when the output is from the lexicon")
 
 
 class TranslationSegment(BaseModel):
@@ -51,6 +65,8 @@ class TranslationSegment(BaseModel):
                                                          "dictionary meanings, separated by '; '")
     line_markers: list[str] = Field(default_factory=list, description="Line markers in the input, e.g. (12)")
     marked: MarkedLines | None = None
+    alternatives: list[Alternative] = Field(default_factory=list, description="With 'alternatives': the n best "
+                                            "outputs, best first; empty when the output is from the lexicon")
 
 
 class PipelineSegment(TransliterationSegment):
@@ -65,6 +81,8 @@ class JointCandidate(BaseModel):
     translation: str
     translation_score: float
     joint_score: float = Field(..., description="Weighted mean of the two scores (mean token log-probabilities)")
+    marked: MarkedLines | None = Field(None, description="Both texts with the segment's line markers in place "
+                                                         "(only when it has markers)")
 
 
 class JointSegment(PipelineSegment):

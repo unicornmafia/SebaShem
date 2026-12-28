@@ -147,6 +147,33 @@ def test_joint_places_markers(client):
     assert seg["marked"]["translation"] == "W0 W1 W2 |R12 W3 W4"
 
 
+def test_joint_candidates_keep_markers(client):
+    (seg,) = client.post("/v1/pipeline/joint", json={"text": "A1_:3-G17-|R12-D21_-N16-!"}).json()["segments"]
+    assert seg["candidates"][0]["marked"]["transliteration"] == "w0 w1 w2 |R12 w3 w4"
+    assert seg["candidates"][0]["marked"]["translation"] == "W0 W1 W2 |R12 W3 W4"
+
+
+def test_transliterate_alternatives(client, models, monkeypatch):
+    _fake_n_best(models, monkeypatch, [("aa bb", -0.2), ("cc dd", -0.4), ("aa bb", -0.5)], {})
+    (seg,) = client.post("/v1/transliterate", json={"text": "D21-N16", "alternatives": 3}).json()["segments"]
+    assert seg["transliteration"] == "aa bb"
+    assert [a["text"] for a in seg["alternatives"]] == ["aa bb", "cc dd"]
+    (seg,) = client.post("/v1/transliterate", json={"text": "D21-N16"}).json()["segments"]
+    assert seg["alternatives"] == []
+
+
+def test_alternatives_keep_markers(client):
+    (seg,) = client.post("/v1/transliterate", json={"text": "A1-|R12-D21", "alternatives": 5}).json()["segments"]
+    assert seg["alternatives"] == [{"text": "w0 w1", "score": -0.1, "marked": "w0 |R12 w1"}]
+    (seg,) = client.post("/v1/translate", json={"text": "nfr (12) Hr", "alternatives": 5}).json()["segments"]
+    assert seg["alternatives"][0]["marked"] == seg["marked"]["translation"] == "NFR (12) HR"
+
+
+def test_lexicon_words_have_no_alternatives(lexicon_client):
+    (seg,) = lexicon_client.post("/v1/transliterate", json={"text": "U6-D21-X1", "alternatives": 5}).json()["segments"]
+    assert seg["transliteration_source"] == "lexicon" and seg["alternatives"] == []
+
+
 def test_joint_uses_lexicon_for_words(lexicon_client):
     (seg,) = lexicon_client.post("/v1/pipeline/joint", json={"text": "U6-D21-X1"}).json()["segments"]
     assert (seg["transliteration"], seg["transliteration_source"]) == ("mryt", "lexicon")

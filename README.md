@@ -64,10 +64,10 @@ input is processed one segment per line.
 | Endpoint | Input | Output per segment |
 |---|---|---|
 | `POST /v1/pipeline` | MdC | `mdc`, `glyphs`, `unknown_signs`, `transliteration`, `translation` (+ scores) |
-| `POST /v1/pipeline/joint` | MdC | Like `/v1/pipeline`, with the transliteration and translation chosen together (see below), plus `joint_score` and the `candidates` compared |
+| `POST /v1/pipeline/joint` | MdC | Like `/v1/pipeline`, with the transliteration and translation chosen together (see below), plus `joint_score` and the `candidates` compared (each with `marked` texts when the segment has line markers) |
 | `POST /v1/pipeline/gly` | JSesh `.gly` or MdC | A trilinear JSesh `.gly` file, one sentence per group (see below) |
-| `POST /v1/transliterate` | MdC | `mdc`, `glyphs`, `unknown_signs`, `transliteration` |
-| `POST /v1/translate` | transliteration | normalized `transliteration`, `translation` |
+| `POST /v1/transliterate` | MdC | `mdc`, `glyphs`, `unknown_signs`, `transliteration`; with `"alternatives": N` (up to 16) also the N best distinct transliterations per segment, best first |
+| `POST /v1/translate` | transliteration | normalized `transliteration`, `translation`; with `"alternatives": N` also the N best translations per line |
 | `GET /health` | | `ok` / `degraded` and which models loaded |
 | `GET /v1/models` | | each model's manifest (task, tokenizers, test metrics) |
 
