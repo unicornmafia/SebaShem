@@ -1,23 +1,42 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
 
 
 class TextRequest(BaseModel):
     text: str = Field(..., min_length=1, description="One segment per line. MdC input may also use '!' line ends, "
                                                      "and may be the contents of a JSesh .gly file.")
     beam_size: int | None = Field(None, ge=1, le=16)
+    known_words: bool = Field(False, description="Offer only transliterations whose words are all known (attested "
+                              "in the corpora or the dictionaries, as such or with usual endings). When no reading "
+                              "of a segment qualifies, its best reading is kept and its known_words is false. "
+                              "Ignored by /v1/translate, whose input is the transliteration")
 
 
 class JointRequest(TextRequest):
     candidates: int = Field(10, ge=1, le=16, description="Transliterations to consider per segment")
     translit_weight: float = Field(0.5, ge=0, le=1, description="Share of the joint score that comes from the "
-                                                                "transliteration; the rest is the translation's")
+                                                                "transliteration")
+    german_weight: float = Field(0, ge=0, le=1, description="Share that comes from the German translation (needs "
+                                 "the translit2deu model); the English gets the rest, 1 - translit_weight - "
+                                 "german_weight")
+    german: bool = Field(False, description="Also return each pair's German translation (implied by a "
+                                            "german_weight above 0)")
+
+    @model_validator(mode="after")
+    def _weights(self):
+        if self.translit_weight + self.german_weight > 1 + 1e-9:
+            raise ValueError("translit_weight + german_weight must not exceed 1")
+        return self
 
 
 class AlternativesRequest(TextRequest):
     alternatives: int = Field(0, ge=0, le=16, description="Also return up to this many distinct outputs per segment "
                                                           "(the n best, best first); the first is the main output")
+    target: Literal["english", "german"] = Field("english", description="/v1/translate only: the language to "
+                                                 "translate into (german needs the translit2deu model)")
 
 
 class GlyRequest(BaseModel):
@@ -31,6 +50,7 @@ class MarkedLines(BaseModel):
     mdc: str | None = None
     transliteration: str | None = None
     translation: str | None = None
+    german: str | None = None
 
 
 class Alternative(BaseModel):
@@ -55,6 +75,10 @@ class TransliterationSegment(GlyphSegment):
                                                               "of a word, read from the dictionaries")
     alternatives: list[Alternative] = Field(default_factory=list, description="With 'alternatives': the n best "
                                             "outputs, best first; empty when the output is from the lexicon")
+    known_words: bool | None = Field(None, description="With 'known_words': whether the transliteration's words "
+                                     "are all known (false: no reading qualified, so the best is kept)")
+    unknown_words: list[str] = Field(default_factory=list, description="With 'known_words': the transliteration's "
+                                     "words that are not known")
 
 
 class TranslationSegment(BaseModel):
@@ -80,12 +104,17 @@ class JointCandidate(BaseModel):
     transliteration_score: float
     translation: str
     translation_score: float
-    joint_score: float = Field(..., description="Weighted mean of the two scores (mean token log-probabilities)")
-    marked: MarkedLines | None = Field(None, description="Both texts with the segment's line markers in place "
+    german: str | None = Field(None, description="With 'german' or a german_weight: the German translation")
+    german_score: float | None = None
+    joint_score: float = Field(..., description="Weighted mean of the scores (mean token log-probabilities)")
+    marked: MarkedLines | None = Field(None, description="The texts with the segment's line markers in place "
                                                          "(only when it has markers)")
 
 
 class JointSegment(PipelineSegment):
+    german: str | None = Field(None, description="With 'german' or a german_weight: the chosen reading's German "
+                                                 "translation")
+    german_score: float | None = None
     joint_score: float | None = Field(None, description="The chosen pair's score; null when either text is "
                                                         "from the lexicon")
     candidates: list[JointCandidate] = Field(..., description="The pairs compared, best first; empty when the "
@@ -111,3 +140,4 @@ class PipelineResponse(BaseModel):
 
 class JointResponse(PipelineResponse):
     segments: list[JointSegment]
+    german: str | None = None

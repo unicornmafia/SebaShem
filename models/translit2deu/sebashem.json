@@ -1,0 +1,22 @@
+{
+  "name": "translit2deu-clean",
+  "task": "translit2deu",
+  "format": "ctranslate2",
+  "created": "2026-12-29T04:36:08+00:00",
+  "quantization": "int8",
+  "alignment": {
+    "layer": 4,
+    "heads": 0
+  },
+  "tokenizers": {
+    "src": "sentencepiece",
+    "tgt": "sentencepiece"
+  },
+  "input": "scholarly",
+  "decode": {
+    "beam_size": 5,
+    "max_decoding_length": 256,
+    "max_input_length": 512
+  },
+  "glossary": "glossary.json"
+}

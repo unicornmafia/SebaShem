@@ -7,6 +7,11 @@ scratch. Runs in its own environment (transformers needs a newer PyTorch than Op
     trainer/.venv-mt/bin/pip install torch transformers==4.46.3 sentencepiece sacremoses sacrebleu "numpy<2" ctranslate2
     trainer/.venv-mt/bin/python trainer/tools/finetune_translation.py trainer/work/corpora out_dir
 
+With ``--target german`` it learns transliteration -> German instead, from the editors'
+own German (TLA and AES); ``--machine-german en_de.jsonl`` adds a machine translation for
+rows that have only English (St Andrews), with ``<mt>`` before their source when ``--tag``
+is given, so the model can tell them apart. That tag is never used when translating.
+
 The data are the prepared corpora (``sebashem-train corpora``) with their splits. The best
 checkpoint by chrF on the validation rows is kept in ``out_dir``.
 """
@@ -22,6 +27,7 @@ from pathlib import Path
 
 import torch
 from sacrebleu.metrics import BLEU, CHRF
+from corpus_twins import german_key, german_keys
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, get_linear_schedule_with_warmup
 
 
@@ -35,12 +41,25 @@ def scores(predictions: list[str], references: list[str]) -> dict:
     return {"bleu": round(BLEU().corpus_score(p, r).score, 2), "chrf": round(CHRF().corpus_score(p, r).score, 2)}
 
 
-def load_corpora(folder: Path, names: list[str], field: str) -> list[dict]:
+MT_TAG = "<mt>"
+
+
+def load_corpora(folder: Path, names: list[str], field: str, target: str = "english",
+                 machine: dict[str, str] | None = None, tag: bool = False, dedupe: bool = False) -> list[dict]:
     data, seen = [], set()
+    twins = german_keys(folder, "tla") if dedupe and "tla" in names else set()
     for name in names:
         for line in (folder / f"{name}.jsonl").open(encoding="utf-8"):
             r = json.loads(line)
-            src, tgt = r[field], r["english"]
+            if name == "aes" and german_key(r["german"]) in twins:
+                continue  # keep TLA's copy
+            src, tgt = r[field], r[target]
+            if not tgt and machine and r["english"] in machine:
+                if r["split"] != "train":
+                    continue  # machine-translated references would flatter the score
+                tgt = machine[r["english"]]
+                if tag and src:
+                    src = f"{MT_TAG} {src}"
             if r["split"] == "left_out" or not src or not tgt or re.search(r"\[|\.\.", src + tgt):
                 continue
             key = (src, plain(tgt))
@@ -87,6 +106,10 @@ def main() -> None:
     ap.add_argument("--dropout", type=float, default=0.1)
     ap.add_argument("--smoothing", type=float, default=0.1)
     ap.add_argument("--weight", action="append", default=[], help="corpus=times per epoch, e.g. st_andrews=3")
+    ap.add_argument("--target", default="english", choices=["english", "german"])
+    ap.add_argument("--machine-german", type=Path, help="en_de.jsonl, German for rows that have only English")
+    ap.add_argument("--tag", action="store_true", help=f"put {MT_TAG} before the source of machine-translated rows")
+    ap.add_argument("--dedupe", action="store_true", help="drop AES sentences whose German is also in TLA")
     ap.add_argument("--evals", type=int, default=10)
     ap.add_argument("--max-length", type=int, default=160)
     ap.add_argument("--seed", type=int, default=1)
@@ -101,7 +124,14 @@ def main() -> None:
         model.config.use_cache = False
     weights = {k: float(v) for k, v in (w.split("=") for w in args.weight)}
 
-    data = load_corpora(args.data, args.corpora.split(","), args.field)
+    machine = None
+    if args.machine_german:
+        machine = {}
+        for line in args.machine_german.open(encoding="utf-8"):
+            pair = json.loads(line)
+            machine[pair["en"]] = pair["de"]
+    data = load_corpora(args.data, args.corpora.split(","), args.field, args.target, machine, args.tag,
+                        args.dedupe)
     part = {s: [d for d in data if d["split"] == s] for s in ("train", "valid", "test")}
     print({s: len(v) for s, v in part.items()}, f"{model.num_parameters() / 1e6:.0f}M parameters", flush=True)
 

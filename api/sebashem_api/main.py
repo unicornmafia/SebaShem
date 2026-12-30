@@ -31,6 +31,7 @@ from sebashem_api.schemas import (
 from sebashem_api.settings import Settings
 from sebashem_text.lexicon import Lexicon
 from sebashem_text.sentences import SentenceSplitter
+from sebashem_text.vocabulary import Vocabulary
 from sebashem_text import (
     MarkedText,
     mdc_to_unicode,
@@ -48,8 +49,10 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
     app.state.mdc_model = load_model(settings, settings.mdc_model, "mdc2translit")
     app.state.translit_model = load_model(settings, settings.translit_model, "translit2eng")
+    app.state.german_model = load_model(settings, settings.german_model, "translit2deu", required=False)
     app.state.splitter = _load_splitter(settings)
     app.state.lexicon = _load_lexicon(settings)
+    app.state.vocabulary = _load_vocabulary(settings)
     yield
 
 
@@ -67,6 +70,34 @@ def _load_lexicon(settings: Settings) -> Lexicon | None:
         logging.getLogger(__name__).warning("no lexicon at %s; single words go to the models too", path)
         return None
     return Lexicon.load(path)
+
+
+def _load_vocabulary(settings: Settings) -> Vocabulary | None:
+    path = settings.model_dir / settings.vocabulary / "vocabulary.json"
+    if not path.exists():
+        logging.getLogger(__name__).info("no vocabulary at %s; known_words is not available", path)
+        return None
+    return Vocabulary.load(path)
+
+
+# Readings considered per segment when limiting to known words without asking for alternatives.
+KNOWN_WORDS_CANDIDATES = 10
+
+
+def _vocabulary(request: Request, body) -> Vocabulary | None:
+    """The vocabulary when the request limits readings to known words (503 if there is none)."""
+    if not getattr(body, "known_words", False):
+        return None
+    vocabulary = request.app.state.vocabulary
+    if vocabulary is None:
+        raise HTTPException(503, f"no vocabulary in {request.app.state.settings.model_dir}; known_words is not available")
+    return vocabulary
+
+
+def _known_first(vocabulary: Vocabulary, hyps: list[Hypothesis]) -> tuple[list[Hypothesis], bool]:
+    """The hypotheses whose words are all known, in order, and True; all of them and False if none are."""
+    known = [h for h in hyps if not vocabulary.unknown(h.text)]
+    return (known, True) if known else (hyps, False)
 
 
 def _word_marked(word: str, marked: MarkedText) -> MarkedText:
@@ -143,7 +174,25 @@ def _transliterate(request: Request, body: TextRequest) -> list[tuple[Transliter
     segments = split_mdc_segments_marked(body.text)
     _check_size(request, body.text, segments)
     model = _model(request, "mdc_model")
-    if n := getattr(body, "alternatives", 0):
+    vocabulary = _vocabulary(request, body)
+    n = getattr(body, "alternatives", 0)
+    if vocabulary:
+        n_best = model.n_best([m.text for m in segments], max(n, KNOWN_WORDS_CANDIDATES), beam_size=body.beam_size,
+                              with_alignment=any(m.labels for m in segments))
+        out = []
+        for seg, hyps in zip(segments, n_best):
+            hyps, known = _known_first(vocabulary, hyps)
+            translit_seg, translit = _translit_segment(request, seg, hyps[0], mark_output(model, seg, hyps[0]))
+            if translit_seg.transliteration_source == "model":
+                if n:
+                    translit_seg.alternatives = _alternatives(model, seg, hyps)[:n]
+                translit_seg.known_words = known
+                translit_seg.unknown_words = vocabulary.unknown(translit_seg.transliteration)
+            else:
+                translit_seg.known_words = True  # a dictionary reading
+            out.append((translit_seg, translit))
+        return out
+    if n:
         out = []
         for seg, (hyp, translit, alternatives) in zip(segments, _n_best_marked(model, segments, n, body.beam_size)):
             translit_seg, translit = _translit_segment(request, seg, hyp, translit)
@@ -213,12 +262,15 @@ def _joint(request: Request, body: JointRequest) -> list[JointSegment]:
     """Choose each segment's transliteration and translation together.
 
     Each of the N best transliterations is translated, and the pair with the best
-    weighted mean of the two scores wins. The scores are per-token means, not total
+    weighted mean of the two scores wins. With a German weight, each reading is also
+    translated into German, and that score is a third term: a second judge of whether
+    the reading makes sense. The scores are per-token means, not total
     log-probabilities: the product P(translit | mdc) * P(english | translit) shrinks
     with every token, so its argmax is often a truncated reading. For a given
     transliteration the best pair always has its best translation, so one each is enough.
     """
     mdc_model, translit_model = _model(request, "mdc_model"), _model(request, "translit_model")
+    vocabulary = _vocabulary(request, body)
     segments = split_mdc_segments_marked(body.text)
     _check_size(request, body.text, segments)
     n_best = mdc_model.n_best([seg.text for seg in segments], body.candidates, beam_size=body.beam_size,
@@ -238,28 +290,53 @@ def _joint(request: Request, body: JointRequest) -> list[JointSegment]:
 
     translations = translate_marked(translit_model, [_normalized(t, translit_model) for _, _, t in readings],
                                     beam_size=body.beam_size)
+    with_german = body.german or body.german_weight > 0
+    germans = [(None, None)] * len(readings)
+    if with_german:
+        german_model = _model(request, "german_model")
+        germans = translate_marked(german_model, [_normalized(t, german_model) for _, _, t in readings],
+                                   beam_size=body.beam_size)
     pairs: list[list] = [[] for _ in segments]
-    w = body.translit_weight
-    for (i, seg, translit), (hyp, english) in zip(readings, translations):
+    w, g = body.translit_weight, body.german_weight
+    for (i, seg, translit), (hyp, english), german in zip(readings, translations, germans):
         score = None
-        if seg.transliteration_score is not None and hyp.score is not None:
-            score = round(w * seg.transliteration_score + (1 - w) * hyp.score, 4)
-        pairs[i].append((score, seg, translit, hyp, english))
+        scores = [seg.transliteration_score, hyp.score] + ([german[0].score] if g else [])
+        if None not in scores:
+            score = round(w * scores[0] + (1 - w - g) * scores[1] + (g * scores[2] if g else 0), 4)
+        pairs[i].append((score, seg, translit, hyp, english, german))
 
     out = []
     for group in pairs:
         group.sort(key=lambda p: float("-inf") if p[0] is None else p[0], reverse=True)
-        score, *best = group[0]
+        known = None
+        if vocabulary:
+            # Only the pairs whose transliteration has only known words, when there are any.
+            kept = [p for p in group if p[1].transliteration_source == "lexicon"
+                    or not vocabulary.unknown(p[1].transliteration)]
+            known = bool(kept)
+            group = kept or group
+        score, *best, (german_hyp, german_marked) = group[0]
         chosen = _pipeline_segment(request, *best)
         if chosen.translation_source == "lexicon":
             score = None
+        if german_hyp is not None and chosen.marked:
+            chosen.marked.german = german_marked.render()
         candidates = [JointCandidate(transliteration=seg.transliteration,
                                      transliteration_score=seg.transliteration_score,
-                                     translation=hyp.text, translation_score=hyp.score, joint_score=s,
-                                     marked=MarkedLines(transliteration=translit.render(),
-                                                        translation=english.render()) if seg.line_markers else None)
-                      for s, seg, translit, hyp, english in group if s is not None]
-        out.append(JointSegment(**chosen.model_dump(), joint_score=score, candidates=candidates))
+                                     translation=hyp.text, translation_score=hyp.score,
+                                     german=german[0].text if german[0] else None,
+                                     german_score=german[0].score if german[0] else None, joint_score=s,
+                                     marked=MarkedLines(transliteration=translit.render(), translation=english.render(),
+                                                        german=german[1].render() if german[1] else None)
+                                     if seg.line_markers else None)
+                      for s, seg, translit, hyp, english, german in group if s is not None]
+        if known is not None:
+            chosen.known_words = known
+            chosen.unknown_words = [] if chosen.transliteration_source == "lexicon" else \
+                vocabulary.unknown(chosen.transliteration)
+        out.append(JointSegment(**chosen.model_dump(), joint_score=score, candidates=candidates,
+                                german=german_hyp.text if german_hyp else None,
+                                german_score=german_hyp.score if german_hyp else None))
     return out
 
 
@@ -267,13 +344,15 @@ def _joint(request: Request, body: JointRequest) -> list[JointSegment]:
 def health(request: Request) -> dict:
     loaded = {"mdc2translit": request.app.state.mdc_model is not None,
               "translit2eng": request.app.state.translit_model is not None}
-    return {"status": "ok" if all(loaded.values()) else "degraded", "models": loaded}
+    status = "ok" if all(loaded.values()) else "degraded"  # German is optional
+    return {"status": status, "models": {**loaded, "translit2deu": request.app.state.german_model is not None}}
 
 
 @app.get("/v1/models")
 def models(request: Request) -> dict:
     return {key: (m.info() if (m := getattr(request.app.state, attr)) else None)
-            for key, attr in (("mdc2translit", "mdc_model"), ("translit2eng", "translit_model"))}
+            for key, attr in (("mdc2translit", "mdc_model"), ("translit2eng", "translit_model"),
+                              ("translit2deu", "german_model"))}
 
 
 @app.post("/v1/transliterate", response_model=TransliterationResponse)
@@ -286,9 +365,10 @@ def transliterate(body: AlternativesRequest, request: Request) -> Transliteratio
 
 @app.post("/v1/translate", response_model=TranslationResponse)
 def translate(body: AlternativesRequest, request: Request) -> TranslationResponse:
-    """Transliteration (MdC ASCII or Egyptological Unicode, one sentence per line) -> English, with the
-    n best translations of each line when asked for ``alternatives``."""
-    model = _model(request, "translit_model")
+    """Transliteration (MdC ASCII or Egyptological Unicode, one sentence per line) -> English (or German,
+    with ``target``), with the n best translations of each line when asked for ``alternatives``."""
+    german = body.target == "german"
+    model = _model(request, "german_model" if german else "translit_model")
     lines = _translit_lines(body.text, model.text.normalize)
     _check_size(request, body.text, lines)
     if body.alternatives:
@@ -298,7 +378,7 @@ def translate(body: AlternativesRequest, request: Request) -> TranslationRespons
     segments = []
     for line, (hyp, english, alternatives) in zip(lines, results):
         text, score, source = hyp.text, hyp.score, "model"
-        if gloss := _gloss(request, line.text):
+        if not german and (gloss := _gloss(request, line.text)):  # the lexicon's meanings are English
             text, score, source = gloss, None, "lexicon"
             english, alternatives = _word_marked(gloss, line), []
         marked = MarkedLines(transliteration=line.render(), translation=english.render()) if line.labels else None
@@ -329,6 +409,7 @@ def pipeline_joint(body: JointRequest, request: Request) -> JointResponse:
         glyphs=" ".join(s.glyphs for s in segments),
         transliteration=" ".join(s.transliteration for s in segments),
         translation=" ".join(s.translation for s in segments),
+        german=" ".join(s.german or "" for s in segments).strip() if body.german or body.german_weight else None,
     )
 
 

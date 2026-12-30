@@ -153,3 +153,13 @@ def test_lexicon_build(tmp_path):
     assert word_key("ḏd mdw") == ""
     lx.save(tmp_path / "lexicon.json")
     assert Lexicon.load(tmp_path / "lexicon.json").spellings == lx.spellings
+
+
+def test_vocabulary_known_words():
+    from sebashem_text.vocabulary import Vocabulary
+    v = Vocabulary.build(["sDm=f nfr", "rA pr"], {"glosses": {"xpr": []}, "spellings": {"X": ["Hm"]}}, ["B(A)xw"])
+    # Endings and suffix pronouns: sDm.n=f, sDm.tw, nfr.wt, Hm.f (the old way), compounds.
+    assert v.unknown("sDm.n=f sDm.tw nfr.wt Hm.f rA-pr xpr.n bAxw") == []
+    assert v.unknown("^wnis |B12 [...] 3 qqq rwDwDd=i") == ["qqq", "rwDwDd=i"]
+    # At most two endings, on a stem of two letters or more.
+    assert v.unknown("nfr.wt.n.tw") == ["nfr.wt.n.tw"]

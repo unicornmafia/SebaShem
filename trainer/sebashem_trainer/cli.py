@@ -160,6 +160,37 @@ def cmd_lexicon(args) -> None:
     print(f"{out}: {len(lexicon.spellings)} spellings, {len(lexicon.glosses)} words with meanings")
 
 
+def _dictionary_headwords(path: Path) -> list[str]:
+    """Transliterations of the SebaSeba dictionary: its entries.json, or its MongoDB dump
+    (DictionaryEntry.bson, read with pymongo's bson)."""
+    if path.suffix == ".bson":
+        import bson  # pymongo
+
+        entries = bson.decode_all(path.read_bytes())
+    else:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    return [e["Transliteration"] for e in entries if e.get("Transliteration")]
+
+
+def cmd_vocabulary(args) -> None:
+    from sebashem_text.vocabulary import Vocabulary
+
+    corpora = Path(args.corpora)
+    sentences = []
+    for name in args.names.split(","):
+        for line in (corpora / f"{name}.jsonl").read_text(encoding="utf-8").splitlines():
+            record = json.loads(line)
+            if record.get("split") == "train":  # not the texts we test on
+                sentences.append(record.get("translit_scholarly") or record["translit"])
+    lexicon = json.loads(Path(args.lexicon).read_text(encoding="utf-8")) if args.lexicon else None
+    dictionary = _dictionary_headwords(Path(args.dictionary).expanduser()) if args.dictionary else []
+    vocabulary = Vocabulary.build(sentences, lexicon, dictionary, min_count=args.min_count)
+    out = Path(args.out) / "vocabulary.json"
+    vocabulary.save(out)
+    print(f"{out}: {len(vocabulary.words)} words from {len(sentences)} sentences, "
+          f"{'the lexicon, ' if lexicon else ''}{len(dictionary)} dictionary entries")
+
+
 def cmd_corpora(args) -> None:
     from sebashem_trainer.corpora import build
 
@@ -252,6 +283,17 @@ def main(argv: list[str] | None = None) -> None:
                    help="Lexicon.txt (signs;transliteration;meaning;frequency)")
     p.add_argument("--out", default="models/lexicon")
     p.set_defaults(func=cmd_lexicon)
+
+    p = sub.add_parser("vocabulary", help="build the known words the API can limit transliterations to")
+    p.add_argument("corpora", help="folder with the corpora's .jsonl files (their train splits are read)")
+    p.add_argument("--names", default="tla,aes,st_andrews")
+    p.add_argument("--lexicon", default="models/lexicon/lexicon.json")
+    p.add_argument("--dictionary",
+                   default="../SebaSebaDictionary/dump/MiddleEgyptianDictionary/DictionaryEntry.bson",
+                   help="SebaSeba dictionary: its MongoDB dump (.bson, needs pymongo) or entries.json")
+    p.add_argument("--min-count", type=int, default=1)
+    p.add_argument("--out", default="models/vocabulary")
+    p.set_defaults(func=cmd_vocabulary)
 
     args = parser.parse_args(argv)
     args.func(args)

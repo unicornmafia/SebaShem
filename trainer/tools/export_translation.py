@@ -2,6 +2,8 @@
 
     trainer/.venv-mt/bin/python trainer/tools/export_translation.py work/mt out_dir --glossary work/corpora/glossary.json
 
+Add ``--target german`` for a transliteration -> German model (task ``translit2deu``).
+
 Line markers are put into the English with the decoder's attention. Which layer follows the
 words best differs between models, so each is tried: two validation sentences are
 translated as one with a marker between them, and the two halves compared with the two
@@ -36,7 +38,10 @@ class Converter(TransformersConverter):
         return spec
 
 
-def export(model: Path, out: Path, layer: int, glossary: Path | None, field: str) -> None:
+TASKS = {"english": "translit2eng", "german": "translit2deu"}
+
+
+def export(model: Path, out: Path, layer: int, glossary: Path | None, field: str, target: str = "english") -> None:
     if out.exists():
         shutil.rmtree(out)
     converter = Converter(str(model))
@@ -45,7 +50,7 @@ def export(model: Path, out: Path, layer: int, glossary: Path | None, field: str
     shutil.copy(model / "source.spm", out / "src.spm")
     shutil.copy(model / "target.spm", out / "tgt.spm")
     manifest = {
-        "name": out.name, "task": "translit2eng", "format": "ctranslate2",
+        "name": out.name, "task": TASKS[target], "format": "ctranslate2",
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "quantization": "int8",
         "alignment": {"layer": layer, "heads": 0},
         "tokenizers": {"src": "sentencepiece", "tgt": "sentencepiece"},
@@ -58,7 +63,7 @@ def export(model: Path, out: Path, layer: int, glossary: Path | None, field: str
     (out / "sebashem.json").write_text(json.dumps(manifest, indent=2))
 
 
-def marker_score(out: Path, rows: list[dict], field: str) -> float:
+def marker_score(out: Path, rows: list[dict], field: str, target: str = "english") -> float:
     from sebashem_api.engine import Seq2SeqModel, translate_marked
     from sebashem_text import MarkedText
 
@@ -66,7 +71,7 @@ def marker_score(out: Path, rows: list[dict], field: str) -> float:
     pairs = [(a, b) for a, b in zip(rows[::2], rows[1::2])]
     results = translate_marked(model, [MarkedText([a[field], b[field]], ["|1"], " ") for a, b in pairs])
     halves = [half for _, marked in results for half in marked.pieces]
-    return round(CHRF().corpus_score(halves, [[r["english"] for pair in pairs for r in pair]]).score, 2)
+    return round(CHRF().corpus_score(halves, [[r[target] for pair in pairs for r in pair]]).score, 2)
 
 
 def main() -> None:
@@ -76,19 +81,20 @@ def main() -> None:
     ap.add_argument("--corpora", type=Path, default=ROOT / "trainer/work/corpora")
     ap.add_argument("--glossary", type=Path, help="for a model trained with --field glossed")
     ap.add_argument("--field", default="translit_scholarly", choices=["translit", "translit_scholarly"])
+    ap.add_argument("--target", default="english", choices=list(TASKS))
     args = ap.parse_args()
 
     rows = [r for name in ("tla", "aes") for r in map(json.loads, (args.corpora / f"{name}.jsonl").open(encoding="utf-8"))
-            if r["split"] == "valid" and r["english"] and 3 <= len(r["translit"].split()) <= 15]
+            if r["split"] == "valid" and r[args.target] and 3 <= len(r["translit"].split()) <= 15]
     random.Random(1).shuffle(rows)
     layers = json.loads((args.model / "config.json").read_text())["decoder_layers"]
     scored = {}
     for layer in range(layers):
-        export(args.model, args.out, layer, args.glossary, args.field)
-        scored[layer] = marker_score(args.out, rows[:240], args.field)
+        export(args.model, args.out, layer, args.glossary, args.field, args.target)
+        scored[layer] = marker_score(args.out, rows[:240], args.field, args.target)
     best = max(scored, key=scored.get)
     print(f"marker placement by layer {scored}, using {best}")
-    export(args.model, args.out, best, args.glossary, args.field)
+    export(args.model, args.out, best, args.glossary, args.field, args.target)
 
 
 if __name__ == "__main__":

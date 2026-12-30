@@ -45,8 +45,10 @@ def models(monkeypatch):
                                   "signs", "chars"),
         "translit2eng": FakeModel("translit2eng", lambda t: " ".join(w.upper() for w in t.split()),
                                   "whitespace", "whitespace"),
+        "translit2deu": FakeModel("translit2deu", lambda t: " ".join(w.capitalize() for w in t.split()),
+                                  "whitespace", "whitespace"),
     }
-    monkeypatch.setattr(main, "load_model", lambda settings, name, task: fakes.get(task))
+    monkeypatch.setattr(main, "load_model", lambda settings, name, task, required=True: fakes.get(task))
     return fakes
 
 
@@ -54,6 +56,17 @@ def models(monkeypatch):
 def client(models, monkeypatch):
     monkeypatch.setattr(main, "_load_splitter", lambda settings: None)
     monkeypatch.setattr(main, "_load_lexicon", lambda settings: None)
+    monkeypatch.setattr(main, "_load_vocabulary", lambda settings: None)
+    with TestClient(main.app) as c:
+        yield c
+
+
+@pytest.fixture
+def vocabulary_client(models, monkeypatch):
+    from sebashem_text.vocabulary import Vocabulary
+    monkeypatch.setattr(main, "_load_splitter", lambda settings: None)
+    monkeypatch.setattr(main, "_load_lexicon", lambda settings: None)
+    monkeypatch.setattr(main, "_load_vocabulary", lambda settings: Vocabulary(frozenset({"sDm", "nfr", "f"})))
     with TestClient(main.app) as c:
         yield c
 
@@ -70,7 +83,8 @@ def lexicon_client(models, monkeypatch):
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok", "models": {"mdc2translit": True, "translit2eng": True}}
+    assert client.get("/health").json() == {"status": "ok", "models": {"mdc2translit": True, "translit2eng": True,
+                                                                       "translit2deu": True}}
 
 
 def test_pipeline_returns_all_three(client):
@@ -97,6 +111,7 @@ def test_line_marker_mid_sentence_is_echoed_in_all_three(client):
         "mdc": "A1:3-G17-|R12-D21-N16",
         "transliteration": "w0 w1 w2 |R12 w3 w4",
         "translation": "W0 W1 W2 |R12 W3 W4",
+        "german": None,
     }
 
 
@@ -153,6 +168,55 @@ def test_joint_candidates_keep_markers(client):
     assert seg["candidates"][0]["marked"]["translation"] == "W0 W1 W2 |R12 W3 W4"
 
 
+def _fake_german(models, monkeypatch, scores):
+    model = models["translit2deu"]
+
+    def translate(texts, beam_size=None, with_alignment=False):
+        return [Hypothesis(t.title(), scores.get(t, -0.1), t.title().split()) for t in texts]
+
+    monkeypatch.setattr(model, "translate", translate)
+
+
+def test_joint_german_weight(client, models, monkeypatch):
+    # Translit and English alone prefer "aa bb"; the German judge disagrees strongly.
+    _fake_n_best(models, monkeypatch, [("aa bb", -0.2), ("cc dd", -0.4)], {"aa bb": -0.5, "cc dd": -0.5})
+    _fake_german(models, monkeypatch, {"aa bb": -3.0, "cc dd": -0.4})
+    r = client.post("/v1/pipeline/joint", json={"text": "D21-N16"})
+    assert r.json()["transliteration"] == "aa bb" and r.json()["german"] is None
+
+    r = client.post("/v1/pipeline/joint", json={"text": "D21-N16", "translit_weight": 0.4, "german_weight": 0.3})
+    (seg,) = r.json()["segments"]
+    assert (seg["transliteration"], seg["german"], seg["joint_score"]) == ("cc dd", "Cc Dd", -0.43)
+    assert [(c["german"], c["joint_score"]) for c in seg["candidates"]] == [("Cc Dd", -0.43), ("Aa Bb", -1.13)]
+    assert r.json()["german"] == "Cc Dd"
+
+
+def test_joint_german_output_does_not_change_the_choice(client, models, monkeypatch):
+    _fake_n_best(models, monkeypatch, [("aa bb", -0.2), ("cc dd", -0.4)], {"aa bb": -0.5, "cc dd": -0.5})
+    _fake_german(models, monkeypatch, {"aa bb": -3.0})
+    (seg,) = client.post("/v1/pipeline/joint", json={"text": "D21-N16", "german": True}).json()["segments"]
+    assert (seg["transliteration"], seg["german"], seg["joint_score"]) == ("aa bb", "Aa Bb", -0.35)
+
+
+def test_joint_german_keeps_markers(client):
+    r = client.post("/v1/pipeline/joint", json={"text": "A1_:3-G17-|R12-D21_-N16-!", "german": True})
+    (seg,) = r.json()["segments"]
+    assert seg["marked"]["german"] == "W0 W1 W2 |R12 W3 W4"
+    assert seg["candidates"][0]["marked"]["german"] == "W0 W1 W2 |R12 W3 W4"
+
+
+def test_joint_german_needs_the_model(client, models, monkeypatch):
+    monkeypatch.setattr(client.app.state, "german_model", None)
+    assert client.post("/v1/pipeline/joint", json={"text": "D21", "german_weight": 0.2}).status_code == 503
+    assert client.post("/v1/pipeline/joint", json={"text": "D21"}).status_code == 200
+    assert client.get("/health").json()["status"] == "ok"
+
+
+def test_joint_weights_must_not_exceed_one(client):
+    r = client.post("/v1/pipeline/joint", json={"text": "D21", "translit_weight": 0.7, "german_weight": 0.4})
+    assert r.status_code == 422
+
+
 def test_transliterate_alternatives(client, models, monkeypatch):
     _fake_n_best(models, monkeypatch, [("aa bb", -0.2), ("cc dd", -0.4), ("aa bb", -0.5)], {})
     (seg,) = client.post("/v1/transliterate", json={"text": "D21-N16", "alternatives": 3}).json()["segments"]
@@ -160,6 +224,50 @@ def test_transliterate_alternatives(client, models, monkeypatch):
     assert [a["text"] for a in seg["alternatives"]] == ["aa bb", "cc dd"]
     (seg,) = client.post("/v1/transliterate", json={"text": "D21-N16"}).json()["segments"]
     assert seg["alternatives"] == []
+
+
+READINGS = [("sDm.n=f xpr", -0.2), ("sDm.n=f nfr", -0.4), ("nfr.wt", -0.5), ("qqq", -0.6)]
+
+
+def test_transliterate_known_words(vocabulary_client, models, monkeypatch):
+    _fake_n_best(models, monkeypatch, READINGS, {})
+    r = vocabulary_client.post("/v1/transliterate", json={"text": "D21-N16", "alternatives": 1})
+    (seg,) = r.json()["segments"]
+    assert (seg["transliteration"], seg["known_words"]) == ("sDm.n=f xpr", None)
+
+    r = vocabulary_client.post("/v1/transliterate", json={"text": "D21-N16", "known_words": True, "alternatives": 4})
+    (seg,) = r.json()["segments"]
+    assert (seg["transliteration"], seg["known_words"], seg["unknown_words"]) == ("sDm.n=f nfr", True, [])
+    assert [a["text"] for a in seg["alternatives"]] == ["sDm.n=f nfr", "nfr.wt"]
+
+
+def test_known_words_keeps_the_best_when_none_qualify(vocabulary_client, models, monkeypatch):
+    _fake_n_best(models, monkeypatch, [("xpr qqq", -0.2), ("qqq", -0.4)], {})
+    r = vocabulary_client.post("/v1/transliterate", json={"text": "D21-N16", "known_words": True})
+    (seg,) = r.json()["segments"]
+    assert (seg["transliteration"], seg["known_words"], seg["unknown_words"]) == ("xpr qqq", False, ["xpr", "qqq"])
+
+
+def test_joint_known_words(vocabulary_client, models, monkeypatch):
+    # The best pair has an unknown word; with known_words the next one wins, and only known ones are offered.
+    _fake_n_best(models, monkeypatch, READINGS, {"sDm .n .f xpr": -0.1, "sDm .n .f nfr": -1.0,
+                                                 "nfr .wt": -1.0, "qqq": -0.1})
+    (seg,) = vocabulary_client.post("/v1/pipeline/joint", json={"text": "D21-N16"}).json()["segments"]
+    assert seg["transliteration"] == "sDm.n=f xpr"
+    r = vocabulary_client.post("/v1/pipeline/joint", json={"text": "D21-N16", "known_words": True})
+    (seg,) = r.json()["segments"]
+    assert (seg["transliteration"], seg["known_words"]) == ("sDm.n=f nfr", True)
+    assert [c["transliteration"] for c in seg["candidates"]] == ["sDm.n=f nfr", "nfr.wt"]
+
+
+def test_known_words_needs_the_vocabulary(client):
+    r = client.post("/v1/transliterate", json={"text": "D21-N16", "known_words": True})
+    assert r.status_code == 503
+
+
+def test_translate_into_german(client):
+    r = client.post("/v1/translate", json={"text": "ist r=f mSa", "target": "german"})
+    assert r.json()["translation"] == "Ist R .f Msa"
 
 
 def test_alternatives_keep_markers(client):
@@ -235,7 +343,7 @@ def test_empty_input_is_rejected(client):
 
 
 def test_missing_model_gives_503(monkeypatch):
-    monkeypatch.setattr(main, "load_model", lambda settings, name, task: None)
+    monkeypatch.setattr(main, "load_model", lambda settings, name, task, required=True: None)
     with TestClient(main.app) as c:
         assert c.get("/health").json()["status"] == "degraded"
         assert c.post("/v1/pipeline", json={"text": "D21"}).status_code == 503

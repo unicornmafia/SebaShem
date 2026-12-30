@@ -10,8 +10,10 @@ class Settings:
     model_dir: Path
     mdc_model: str
     translit_model: str
+    german_model: str
     sentence_model: str
     lexicon: str
+    vocabulary: str
     device: str
     compute_type: str
     inter_threads: int
@@ -28,8 +30,12 @@ class Settings:
             model_dir=Path(env("MODEL_DIR", "models")),
             mdc_model=env("MDC_MODEL", "mdc2translit"),
             translit_model=env("TRANSLIT_MODEL", "translit2eng"),
+            # Optional transliteration -> German model, a second judge for /v1/pipeline/joint.
+            german_model=env("GERMAN_MODEL", "translit2deu"),
             sentence_model=env("SENTENCE_MODEL", "sentences"),
             lexicon=env("LEXICON", "lexicon"),
+            # Known words, for requests with known_words.
+            vocabulary=env("VOCABULARY", "vocabulary"),
             device=env("DEVICE", "cpu"),
             compute_type=env("COMPUTE_TYPE", "default"),
             inter_threads=int(env("INTER_THREADS", "1")),

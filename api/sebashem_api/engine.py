@@ -108,10 +108,13 @@ def mark_output(model, marked: MarkedText, hyp: Hypothesis) -> MarkedText:
     return MarkedText(pieces, marked.labels, " ")
 
 
-def load_model(settings, name: str, expected_task: str) -> Seq2SeqModel | None:
+def load_model(settings, name: str, expected_task: str, required: bool = True) -> Seq2SeqModel | None:
     path = settings.model_dir / name
     if not (path / MANIFEST).exists():
-        log.warning("model %r not found at %s; its endpoints will return 503", name, path)
+        if required:
+            log.warning("model %r not found at %s; its endpoints will return 503", name, path)
+        else:
+            log.info("optional model %r not found at %s", name, path)
         return None
     model = Seq2SeqModel(path, device=settings.device, compute_type=settings.compute_type,
                          inter_threads=settings.inter_threads, intra_threads=settings.intra_threads,

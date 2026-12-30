@@ -67,7 +67,7 @@ input is processed one segment per line.
 | `POST /v1/pipeline/joint` | MdC | Like `/v1/pipeline`, with the transliteration and translation chosen together (see below), plus `joint_score` and the `candidates` compared (each with `marked` texts when the segment has line markers) |
 | `POST /v1/pipeline/gly` | JSesh `.gly` or MdC | A trilinear JSesh `.gly` file, one sentence per group (see below) |
 | `POST /v1/transliterate` | MdC | `mdc`, `glyphs`, `unknown_signs`, `transliteration`; with `"alternatives": N` (up to 16) also the N best distinct transliterations per segment, best first |
-| `POST /v1/translate` | transliteration | normalized `transliteration`, `translation`; with `"alternatives": N` also the N best translations per line |
+| `POST /v1/translate` | transliteration | normalized `transliteration`, `translation`; with `"alternatives": N` also the N best translations per line; `"target": "german"` translates into German (needs `translit2deu`) |
 | `GET /health` | | `ok` / `degraded` and which models loaded |
 | `GET /v1/models` | | each model's manifest (task, tokenizers, test metrics) |
 
@@ -202,6 +202,30 @@ trainer/.venv/bin/sebashem-train lexicon   # defaults: ../SebaSebaDictionary/dic
 Lookups use sign sequences (layout ignored) and word keys that ignore `.`, `=`,
 brackets and j/i, z/s (`mr.yt`, `mr(y)t` and `mryt` are the same word). Without the
 file, everything goes to the models as before (`LEXICON` names another directory).
+
+### Known words only (`"known_words": true`)
+
+`/v1/transliterate`, `/v1/pipeline` and `/v1/pipeline/joint` accept `"known_words": true`.
+They then offer only transliterations whose words are all known, and the joint endpoint
+compares only those. A word is known if it is attested in the corpora's training splits,
+in the lexicon, or in the SebaSeba dictionary. Inflected forms count too: a known stem
+with up to two endings (`sDm.n=f`, `sDm.tw`, `nfr.wt`). Compounds are checked part by
+part, and names, numbers, line markers and lacunae pass. When no reading of a segment
+qualifies, its best reading is kept with `known_words: false` and its `unknown_words`.
+
+The vocabulary is `models/vocabulary/vocabulary.json` (`VOCABULARY` names another
+directory); without it, `known_words` gives 503:
+
+```bash
+# reads the corpora's train splits, models/lexicon/lexicon.json and the SebaSeba dictionary's
+# MongoDB dump (../SebaSebaDictionary/dump/MiddleEgyptianDictionary/DictionaryEntry.bson,
+# which needs pymongo; --dictionary .../entries.json works without it)
+trainer/.venv/bin/sebashem-train vocabulary trainer/work/corpora-final
+```
+
+On the December test sets the filter changes 1-3% of sentences and moves chrF by at most
+0.8 either way: it keeps invented words (`wnwnwnwt`, `rwDwDd=i`) out of the choices
+rather than raising scores. Of the references' own words, 0-0.8% count as unknown.
 
 ### Transliteration input
 
