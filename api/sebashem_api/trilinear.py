@@ -126,9 +126,11 @@ def translate_sentences(sentences: list[Sentence], mdc_model, translit_model, be
 
 
 def trilinear(text: str, mdc_model, translit_model, splitter: SentenceSplitter | None,
-              beam_size: int | None = None) -> tuple[GlyDocument, list[Sentence]]:
+              beam_size: int | None = None, split_model=None) -> tuple[GlyDocument, list[Sentence]]:
+    """``split_model``, when given, finds the sentences instead of ``mdc_model``: sentence_starts
+    reads character output and sign-level attention, which a byte-level model (ByT5) lacks."""
     doc = parse_gly(text)
-    starts = sentence_starts(doc, mdc_model, splitter, beam_size)
+    starts = sentence_starts(doc, split_model or mdc_model, splitter, beam_size)
     sentences = [Sentence(g, [s for u in g for s in u.signs]) for g in group_units(doc.units, starts)]
     sentences = [s for s in sentences if s.signs]
     translate_sentences(sentences, mdc_model, translit_model, beam_size)

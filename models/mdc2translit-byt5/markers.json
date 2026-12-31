@@ -1,0 +1,47 @@
+{
+ "chosen_layer": 4,
+ "scores": {
+  "../models/mdc2translit": {
+   "pairs": 300,
+   "exact_cut_pct": 93.7,
+   "words_off": 0.07,
+   "halves_chrf": 72.44
+  },
+  "layer 0": {
+   "pairs": 300,
+   "exact_cut_pct": 6.0,
+   "words_off": 4.5,
+   "halves_chrf": 42.61
+  },
+  "layer 1": {
+   "pairs": 300,
+   "exact_cut_pct": 32.3,
+   "words_off": 1.72,
+   "halves_chrf": 60.14
+  },
+  "layer 2": {
+   "pairs": 300,
+   "exact_cut_pct": 93.7,
+   "words_off": 0.07,
+   "halves_chrf": 74.33
+  },
+  "layer 3": {
+   "pairs": 300,
+   "exact_cut_pct": 96.0,
+   "words_off": 0.04,
+   "halves_chrf": 74.63
+  },
+  "layer 4": {
+   "pairs": 300,
+   "exact_cut_pct": 96.3,
+   "words_off": 0.04,
+   "halves_chrf": 74.66
+  },
+  "layer 5": {
+   "pairs": 300,
+   "exact_cut_pct": 92.7,
+   "words_off": 0.07,
+   "halves_chrf": 74.49
+  }
+ }
+}

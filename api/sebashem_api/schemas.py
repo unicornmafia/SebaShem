@@ -13,6 +13,10 @@ class TextRequest(BaseModel):
                               "in the corpora or the dictionaries, as such or with usual endings). When no reading "
                               "of a segment qualifies, its best reading is kept and its known_words is false. "
                               "Ignored by /v1/translate, whose input is the transliteration")
+    transliterator: Literal["fast", "accurate"] = Field("fast", description="Which hieroglyphs -> transliteration "
+                                                        "model to use: fast (the default) or accurate (ByT5: "
+                                                        "better readings, several times slower; needs the "
+                                                        "mdc2translit-byt5 model). Ignored by /v1/translate")
 
 
 class JointRequest(TextRequest):
@@ -43,6 +47,10 @@ class GlyRequest(BaseModel):
     text: str = Field(..., min_length=1, description="The contents of a JSesh .gly file, or plain MdC lines.")
     beam_size: int | None = Field(None, ge=1, le=16)
     sentences: bool = Field(True, description="Divide into sentences (false: keep the manuscript lines).")
+    transliterator: Literal["fast", "accurate"] = Field("fast", description="Which hieroglyphs -> transliteration "
+                                                        "model to use: fast (the default) or accurate (ByT5: "
+                                                        "better readings, several times slower; needs the "
+                                                        "mdc2translit-byt5 model))")
 
 
 class MarkedLines(BaseModel):

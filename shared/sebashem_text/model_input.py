@@ -33,7 +33,9 @@ class ModelText:
 
     def position(self, prefix: str) -> int:
         """How many of the input's tokens ``prefix``, its beginning, makes up."""
-        return sum(t != END for t in self.encode(prefix))
+        n = sum(t != END for t in self.encode(prefix))
+        # Where the next unit begins, past the separator that the prefix alone lacks.
+        return n + self.src_tokenizer.separator if n else 0
 
     def decode(self, tokens: list[str]) -> str:
         return self.tgt_tokenizer.decode(tokens)
@@ -43,6 +45,8 @@ class ModelText:
         n, name = len(tokens), self.tgt_tokenizer.name
         if name == "chars":
             return [p for p in range(n + 1) if p in (0, n) or tokens[p - 1] == "▁"]
+        if name == "byt5":  # after a space byte, so never inside a character
+            return [p for p in range(n + 1) if p in (0, n) or tokens[p - 1] == " "]
         if name == "sentencepiece":
             return [p for p in range(n + 1) if p in (0, n) or tokens[p].startswith("▁")]
         return list(range(n + 1))

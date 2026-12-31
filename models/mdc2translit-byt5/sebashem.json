@@ -1,0 +1,26 @@
+{
+  "name": "mdc2translit-byt5",
+  "task": "mdc2translit",
+  "format": "ctranslate2",
+  "created": "2026-12-31T17:52:36+00:00",
+  "quantization": "int8",
+  "source_checkpoint": "/home/thomas/sebashem/trainer/work/byt5-base/best",
+  "base_model": "google/byt5-base",
+  "alignment": {
+    "layer": 4,
+    "heads": 0
+  },
+  "tokenizers": {
+    "src": "byt5:merged_signs",
+    "tgt": "byt5"
+  },
+  "decode": {
+    "beam_size": 5,
+    "max_decoding_length": 512,
+    "max_input_length": 1024
+  },
+  "metrics": {
+    "valid_chrf": 79.43789315844997,
+    "step": 13000
+  }
+}

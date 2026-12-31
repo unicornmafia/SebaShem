@@ -84,7 +84,8 @@ def lexicon_client(models, monkeypatch):
 
 def test_health(client):
     assert client.get("/health").json() == {"status": "ok", "models": {"mdc2translit": True, "translit2eng": True,
-                                                                       "translit2deu": True}}
+                                                                       "translit2deu": True,
+                                                                       "mdc2translit-accurate": True}}
 
 
 def test_pipeline_returns_all_three(client):

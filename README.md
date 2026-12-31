@@ -227,6 +227,27 @@ On the December test sets the filter changes 1-3% of sentences and moves chrF by
 0.8 either way: it keeps invented words (`wnwnwnwt`, `rwDwDd=i`) out of the choices
 rather than raising scores. Of the references' own words, 0-0.8% count as unknown.
 
+### Accurate transliterator (`"transliterator": "accurate"`)
+
+Every endpoint that reads hieroglyphs accepts `"transliterator": "accurate"` to use
+`models/mdc2translit-byt5` (`ACCURATE_MDC_MODEL`) in place of the default, `"fast"`. It is
+google/byt5-base fine-tuned on the same data (`trainer/tools/byt5_mdc.py`, exported by
+`trainer/tools/export_byt5.py`). It reads and writes bytes, so it sees the letters inside
+each sign code. Alternatives, scores, joint decoding, known words and line markers all work
+with it. For `.gly` output the fast model still finds the sentence breaks.
+
+| BLEU / chrF (exact lines) | Sinuhe | TLA | AES | St Andrews |
+|---|---|---|---|---|
+| fast (`mdc2translit`) | 56.8 / 69.8 (14%) | 71.2 / 81.4 (41%) | 42.8 / 65.5 (11%) | 69.5 / 77.8 (33%) |
+| accurate (`mdc2translit-byt5`) | 59.2 / 71.6 (18%) | 75.7 / 83.8 (42%) | 52.2 / 71.9 (17%) | 70.4 / 78.7 (37%) |
+
+It costs time and memory. With 2 CPUs on myrrdin, a line takes about 1.8 s to transliterate
+against 0.09 s, and the joint endpoint takes about 4.3 s against 2.0 s (medians). With both
+transliterators loaded the API needs about 600 MB more, so the swarm service's memory limit
+is 2 GB. The model file
+(557 MB) is not in Git LFS; `export_byt5.py` writes it, and the manifest records the
+checkpoint it came from. Without it the option returns 503 and everything else works.
+
 ### Transliteration input
 
 Transliteration input for `/v1/translate` may be MdC ASCII (`Dd.n=f`) or Egyptological

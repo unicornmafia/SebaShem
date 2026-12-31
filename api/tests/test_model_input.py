@@ -30,3 +30,17 @@ def test_glossary_in_the_input_keeps_marker_positions(tmp_path):
                                 "input": "scholarly", "glossary": "glossary.json"})
     assert text.encode("pr=f nfr") == ["pr=f", "(house)", "nfr"]
     assert text.position("pr=f") == 2
+
+
+def test_byt5_reads_sign_codes_in_bytes_and_writes_bytes(tmp_path):
+    text = ModelText(tmp_path, {"tokenizers": {"src": "byt5:merged_signs", "tgt": "byt5"}})
+    src = text.encode("G17-D36")
+    assert src == list("G17 D36") + ["</s>"]
+    # The marker before D36 points at its first byte, past the space.
+    assert text.position("G17") == 4 and src[4] == "D"
+    assert text.position("") == 0
+    out = [chr(b) for b in "ḥm nṯr".encode()]
+    assert text.decode(out) == "ḥm nṯr"
+    # Cuts fall only after the space, never inside a multi-byte letter.
+    assert text.cuts(out) == [0, len("ḥm ".encode()), len(out)]
+    assert text.decode(out[:len("ḥm ".encode())]) == "ḥm"

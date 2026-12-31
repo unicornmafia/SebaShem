@@ -9,6 +9,7 @@ from pathlib import Path
 class Settings:
     model_dir: Path
     mdc_model: str
+    accurate_mdc_model: str
     translit_model: str
     german_model: str
     sentence_model: str
@@ -29,6 +30,8 @@ class Settings:
         return cls(
             model_dir=Path(env("MODEL_DIR", "models")),
             mdc_model=env("MDC_MODEL", "mdc2translit"),
+            # Optional slower, more accurate transliterator (ByT5), for requests with transliterator="accurate".
+            accurate_mdc_model=env("ACCURATE_MDC_MODEL", "mdc2translit-byt5"),
             translit_model=env("TRANSLIT_MODEL", "translit2eng"),
             # Optional transliteration -> German model, a second judge for /v1/pipeline/joint.
             german_model=env("GERMAN_MODEL", "translit2deu"),

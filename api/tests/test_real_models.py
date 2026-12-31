@@ -59,3 +59,28 @@ def test_joint(client):
     scores = [c["joint_score"] for c in seg["candidates"]]
     assert 1 < len(scores) <= 5 and scores == sorted(scores, reverse=True)
     assert seg["joint_score"] == scores[0]
+
+
+def test_accurate_transliterator(client):
+    _require("mdc2translit-byt5")
+    _require("translit2eng")
+    assert client.get("/health").json()["models"]["mdc2translit-accurate"]
+    text = "G17-D36:Z1 |R2 D21:Q3-D36:X1-F4:D36"
+    for path, extra in (("/v1/transliterate", {"alternatives": 3}), ("/v1/pipeline", {}),
+                        ("/v1/pipeline/joint", {"candidates": 5})):
+        r = client.post(path, json={"text": text, "transliterator": "accurate", **extra})
+        assert r.status_code == 200, (path, r.text)
+        seg = r.json()["segments"][0]
+        assert seg["transliteration"]
+        # The line marker is placed in the byte-level output, between words.
+        marked = seg["marked"]["transliteration"]
+        assert marked.count("|R2") == 1
+        assert marked.replace(" |R2", "").replace("|R2 ", "") == seg["transliteration"]
+    gly = client.post("/v1/pipeline/gly", json={"text": text, "transliterator": "accurate"})
+    assert gly.status_code == 200 and "+t" in gly.text
+
+
+def test_accurate_transliterator_missing(client, monkeypatch):
+    monkeypatch.setattr(client.app.state, "accurate_mdc_model", None)
+    r = client.post("/v1/transliterate", json={"text": "G17", "transliterator": "accurate"})
+    assert r.status_code == 503

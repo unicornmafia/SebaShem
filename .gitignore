@@ -8,3 +8,4 @@ trainer/work/
 output/
 .DS_Store
 *.log
+models/mdc2translit-byt5/model.bin

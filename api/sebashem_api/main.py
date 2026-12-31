@@ -48,6 +48,7 @@ async def lifespan(app: FastAPI):
     settings = Settings.from_env()
     app.state.settings = settings
     app.state.mdc_model = load_model(settings, settings.mdc_model, "mdc2translit")
+    app.state.accurate_mdc_model = load_model(settings, settings.accurate_mdc_model, "mdc2translit", required=False)
     app.state.translit_model = load_model(settings, settings.translit_model, "translit2eng")
     app.state.german_model = load_model(settings, settings.german_model, "translit2deu", required=False)
     app.state.splitter = _load_splitter(settings)
@@ -136,6 +137,11 @@ def _model(request: Request, attr: str) -> Seq2SeqModel:
     return model
 
 
+def _mdc(request: Request, body) -> Seq2SeqModel:
+    """The transliterator the request asks for: the fast one, or the slower, more accurate one."""
+    return _model(request, "accurate_mdc_model" if body.transliterator == "accurate" else "mdc_model")
+
+
 def _check_size(request: Request, text: str, segments: list) -> None:
     settings = request.app.state.settings
     if len(text) > settings.max_input_chars:
@@ -173,7 +179,7 @@ def _n_best_marked(model: Seq2SeqModel, inputs: list[MarkedText], n: int, beam_s
 def _transliterate(request: Request, body: TextRequest) -> list[tuple[TransliterationSegment, MarkedText]]:
     segments = split_mdc_segments_marked(body.text)
     _check_size(request, body.text, segments)
-    model = _model(request, "mdc_model")
+    model = _mdc(request, body)
     vocabulary = _vocabulary(request, body)
     n = getattr(body, "alternatives", 0)
     if vocabulary:
@@ -269,7 +275,7 @@ def _joint(request: Request, body: JointRequest) -> list[JointSegment]:
     with every token, so its argmax is often a truncated reading. For a given
     transliteration the best pair always has its best translation, so one each is enough.
     """
-    mdc_model, translit_model = _model(request, "mdc_model"), _model(request, "translit_model")
+    mdc_model, translit_model = _mdc(request, body), _model(request, "translit_model")
     vocabulary = _vocabulary(request, body)
     segments = split_mdc_segments_marked(body.text)
     _check_size(request, body.text, segments)
@@ -344,15 +350,17 @@ def _joint(request: Request, body: JointRequest) -> list[JointSegment]:
 def health(request: Request) -> dict:
     loaded = {"mdc2translit": request.app.state.mdc_model is not None,
               "translit2eng": request.app.state.translit_model is not None}
-    status = "ok" if all(loaded.values()) else "degraded"  # German is optional
-    return {"status": status, "models": {**loaded, "translit2deu": request.app.state.german_model is not None}}
+    status = "ok" if all(loaded.values()) else "degraded"
+    # German and the accurate transliterator are optional.
+    return {"status": status, "models": {**loaded, "translit2deu": request.app.state.german_model is not None,
+                                         "mdc2translit-accurate": request.app.state.accurate_mdc_model is not None}}
 
 
 @app.get("/v1/models")
 def models(request: Request) -> dict:
     return {key: (m.info() if (m := getattr(request.app.state, attr)) else None)
-            for key, attr in (("mdc2translit", "mdc_model"), ("translit2eng", "translit_model"),
-                              ("translit2deu", "german_model"))}
+            for key, attr in (("mdc2translit", "mdc_model"), ("mdc2translit-accurate", "accurate_mdc_model"),
+                              ("translit2eng", "translit_model"), ("translit2deu", "german_model"))}
 
 
 @app.post("/v1/transliterate", response_model=TransliterationResponse)
@@ -426,8 +434,8 @@ def pipeline_gly(body: GlyRequest, request: Request) -> PlainTextResponse:
     if len(body.text) > settings.max_gly_chars:
         raise HTTPException(413, f"input exceeds {settings.max_gly_chars} characters")
     splitter = request.app.state.splitter if body.sentences else None
-    doc, sentences = trilinear(body.text, _model(request, "mdc_model"), _model(request, "translit_model"),
-                               splitter, beam_size=body.beam_size)
+    doc, sentences = trilinear(body.text, _mdc(request, body), _model(request, "translit_model"),
+                               splitter, beam_size=body.beam_size, split_model=_model(request, "mdc_model"))
     if not sentences:
         raise HTTPException(422, "input contains no hieroglyphs")
     return PlainTextResponse(render_trilinear(doc, sentences), media_type="text/plain; charset=utf-8",
